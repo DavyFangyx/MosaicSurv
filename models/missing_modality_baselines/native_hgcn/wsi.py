@@ -13,7 +13,6 @@ from torchvision import transforms
 
 from dataset_deployment.registry import get_dataset_config
 
-from .dcm_slide import open_slide
 from .edges import image_grid_edge_index
 from .paths import ensure_cut_and_pretrain_on_path, native_study_dir, resolve_study_name
 
@@ -107,7 +106,11 @@ def tiling(
 
     feature = {}
     transform = transforms.Compose([transforms.ToTensor()])
-    slide = open_slide(slide_filepath)
+    if Path(slide_filepath).suffix.lower() == ".dcm":
+        from .dcm_slide import DcmSlide
+        slide = DcmSlide(Path(slide_filepath))
+    else:
+        slide = openslide.open_slide(str(slide_filepath))
     if "aperio.AppMag" in slide.properties.keys():
         if slide.properties["aperio.AppMag"] == "40.000000":
             level0_magnification = int(float(slide.properties["aperio.AppMag"]))

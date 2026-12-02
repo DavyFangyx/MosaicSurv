@@ -738,6 +738,8 @@ def _get_split_loader(args, split_dataset, training = False, testing = False, we
         "mosaic_surv_detached",
         "mosaic_surv_nojeffreys",
         "mosaic_surv_nodropout",
+        "mosaic_surv_bs32",
+        "mosaic_surv_event_cox",
         "modality_concat",
         "mvae_poe",
         "mopoe",

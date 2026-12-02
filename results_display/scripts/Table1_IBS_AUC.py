@@ -52,9 +52,7 @@ from table1_ibs_auc_utils import (  # noqa: E402
 
 COX_BASELINE_MODELS = {"clinic_cox"}  # scalar Cox risk, no survival curve saved
 
-# Folds with fewer events by the landmark are dropped from AUC (degenerate
-# IPCW / 0.5-by-construction artifacts, e.g. READ folds at 60mo).
-MIN_EVENTS_FOR_AUC = {24.0: 5, 60.0: 6}
+from utils.survival_metrics import MIN_EVENTS_FOR_AUC, landmark_has_cases_controls
 
 CONFIG_KEY_RE = re.compile(r"^([A-Z0-9_]+)\s*=\s*(.*)$")
 MAX_SELFCHECK_TOLERANCE = 1e-6
@@ -251,8 +249,8 @@ def compute_model_metrics(
             )
             metrics[f"n_events_{int(landmark)}"] = n_events
             if (
-                test_min <= landmark <= test_max
-                and n_events >= MIN_EVENTS_FOR_AUC[landmark]
+                n_events >= MIN_EVENTS_FOR_AUC[landmark]
+                and landmark_has_cases_controls(test_times[valid], test_cens[valid], landmark)
             ):
                 landmark_times.append(landmark)
         for landmark in AUC_LANDMARK_MONTHS:

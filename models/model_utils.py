@@ -430,20 +430,27 @@ class ReconstructionLoss(nn.Module):
         })
 
     def forward(self, recon_dict, target_dict, available_mask=None):
-        # available_mask is kept for call-site compatibility; reconstruction ignores it.
         losses = {}
         total = None
+        modality_index = {"wsi": 0, "gene": 1, "clinic": 2}
         for name in self.dims:
             recon = recon_dict[name]
             target = target_dict[name]
-            count = int(recon.shape[0])
+            if available_mask is None:
+                observed = torch.ones(recon.shape[0], dtype=torch.bool, device=recon.device)
+            else:
+                try:
+                    observed = available_mask[:, modality_index[name]].to(device=recon.device, dtype=torch.bool)
+                except KeyError as exc:
+                    raise KeyError(f"Unsupported reconstruction modality `{name}`.") from exc
+            count = int(observed.sum().item())
             losses[f"counts_{name}"] = count
             if count == 0:
                 losses[name] = recon.new_tensor(float("nan"))
                 continue
 
-            recon_flat = recon.reshape(count, -1)
-            target_flat = target.reshape(count, -1)
+            recon_flat = recon.reshape(recon.shape[0], -1)[observed]
+            target_flat = target.reshape(target.shape[0], -1)[observed]
             mse = F.mse_loss(recon_flat, target_flat, reduction="none").mean(dim=1)
             logvar = self.logvars[name].clamp(min=-4.0, max=4.0)
             sigma2 = torch.exp(logvar)
@@ -597,10 +604,15 @@ def multi_pattern_surv_step(
     min_batch_for_cox=MIN_BATCH_FOR_COX,
     loss_fn=None,
     stop_grad_poe=False,
+    event_weighted_active=False,
 ):
     if loss_fn is None:
         from utils.loss_func import CoxSurvLoss
         loss_fn = CoxSurvLoss()
+    active_loss_fn = loss_fn
+    if event_weighted_active:
+        from utils.loss_func import CoxSurvLoss
+        active_loss_fn = CoxSurvLoss(reduction="sum")
     if pattern_weights is None:
         pattern_weights = {s: 1.0 / float(len(PATTERNS)) for s in PATTERNS}
 
@@ -613,10 +625,23 @@ def multi_pattern_surv_step(
     loss_surv = mu_list[0].new_tensor(0.0)
     risks = {}
     n_patterns = 0
+    total_events = 0
     for s in PATTERNS:
         pm = pattern_to_mask(s, device=device)
         sel = (avail_real >= pm.unsqueeze(0)).all(dim=1)
-        if int(sel.sum()) < int(min_batch_for_cox):
+        if event_weighted_active:
+            if int(sel.sum()) < 2:
+                continue
+            event_mask = (censor[sel].reshape(-1) == 0)
+            event_times = event_time[sel].reshape(-1)
+            comparable_event = False
+            for event_time_i in event_times[event_mask]:
+                if int((event_times >= event_time_i).sum()) > 1:
+                    comparable_event = True
+                    break
+            if not comparable_event:
+                continue
+        elif int(sel.sum()) < int(min_batch_for_cox):
             continue
         mask_s = pm.unsqueeze(0).expand(batch_size, -1)[sel]
         if stop_grad_poe:
@@ -634,16 +659,28 @@ def multi_pattern_surv_step(
                 mask_s,
             )
         risk_s = head(mu_s, pattern_id=s)
-        loss_s = loss_fn(h=risk_s, t=event_time[sel], c=censor[sel])
-        weight = float(pattern_weights[s])
+        current_loss_fn = active_loss_fn if event_weighted_active else loss_fn
+        loss_s = current_loss_fn(h=risk_s, t=event_time[sel], c=censor[sel])
+        if event_weighted_active:
+            event_count = int((censor[sel].reshape(-1) == 0).sum())
+            total_events += event_count
+        weight = 1.0 if event_weighted_active else float(pattern_weights[s])
         loss_surv = loss_surv + weight * loss_s
         risks[int(s)] = risk_s
         n_patterns += 1
 
+    if event_weighted_active and total_events:
+        loss_surv = loss_surv / float(total_events)
+
     if n_patterns == 0:
+        reason = (
+            "fewer than 2 samples or no comparable Cox event risk set"
+            if event_weighted_active
+            else f"fewer than {min_batch_for_cox} samples"
+        )
         warnings.warn(
             "multi_pattern_surv_step skipped all 7 patterns because each subset had "
-            f"fewer than {min_batch_for_cox} samples.",
+            f"{reason}.",
             stacklevel=2,
         )
     return {

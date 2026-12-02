@@ -32,6 +32,7 @@ if str(PROJ_ROOT) not in sys.path:
 
 from dataset_deployment.registry import get_dataset_config
 from dataset_deployment.scripts.pipeline import (
+    build_gene_lookup,
     extract_age,
     extract_is_female,
     extract_oncotree_code,
@@ -68,10 +69,12 @@ def build_for_study(study: str) -> dict[str, object]:
     )
 
     case_lookup = load_case_lookup(config)
+    gene_lookup, _unresolved = build_gene_lookup(config, allow_gdc_api=False)
     appended_rows: list[dict[str, object]] = []
     report_rows: list[dict[str, object]] = []
     for patient_id in missing_ids:
         case = case_lookup.get(patient_id)
+        rna_file_name = gene_lookup.get(patient_id, ("", None))[0]
         row_base = {
             "study": study,
             "case_id": patient_id,
@@ -79,7 +82,7 @@ def build_for_study(study: str) -> dict[str, object]:
             "site": patient_id.split("-")[1] if "-" in patient_id else patient_id[:4],
             "is_female": extract_is_female(case) if case else "",
             "oncotree_code": extract_oncotree_code(case) if case else "N/A",
-            "rna_file_name": "",
+            "rna_file_name": rna_file_name,
         }
         if case is None:
             status = "no_case_in_clinical_jsons"

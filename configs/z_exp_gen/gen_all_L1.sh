@@ -25,8 +25,8 @@
 #
 # 结果目录（与 L0 批次并列，不覆盖旧结果）：
 #   Table1: results/Table1_Cindex_Main/L1Test/L1_<STUDY>_{full,poe}_model_val/
-#   Table2: results/Table2_Baselines_L1/<study>__L1__gene_raw__uni_v1/
-#   Table3: results/Table3_MissingRate_L1/<study>__L1__gene_raw__uni_v1__pW_G_C/
+#   Table2: results/Table2_Baselines_L1/<study>__L1__cell_norm__uni_v1/
+#   Table3: results/Table3_MissingRate_L1/<study>__L1__cell_norm__uni_v1__pW_G_C/
 #   Table4: results/Table4_Abaltion_Test_L1/_Cindex_Main|_Modality_Missing/
 #
 # 展示输出统一写 results_display_l1/，不要写 results_display/。

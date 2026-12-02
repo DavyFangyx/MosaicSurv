@@ -7,9 +7,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Table2 式的缺失模态评测（EVAL_MODALITIES=all + MISSING_MODE=model_gen，
 # 每个模型只训一次三模态，推理期生成缺失模态并跑 7 个子集 eval）。
 # 仅 A 组单因素对照：A1 读出头、A2 子集训练与缺失增强，共用主模型参照。
-# 协议与 Table2 对齐：CLINIC=L0 / GENE=scFoundation_embedding_gene_raw / WSI=uni_v1，
+# 协议与 Table2 对齐：CLINIC=L0 / GENE=scFoundation_embedding_cell_norm / WSI=uni_v1，
 # 公共超参统一来自 configs/z_exp_gen/mosaic_hparams.sh。
-# 结果目录：results/Table4_Abaltion_Test/_Modality_Missing/{study}__L0__gene_raw__uni_v1/。
+# 结果目录：results/Table4_Abaltion_Test/_Modality_Missing/{study}__L0__cell_norm__uni_v1/。
 
 SCRIPT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -41,7 +41,7 @@ else
 fi
 
 CLINIC_EXPERIMENT="${CLINIC_EXPERIMENT:-L0}"
-GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_gene_raw}"
+GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_cell_norm}"
 WSI_EXPERIMENT="${WSI_EXPERIMENT:-uni_v1}"
 BATCH_SIZE="${BATCH_SIZE:-$MOSAIC_BATCH_SIZE}"
 MAX_EPOCHS="${MAX_EPOCHS:-20}"
@@ -76,7 +76,7 @@ for study in "${studies[@]}"; do
         target="$OUT_DIR/$fname"
         create_conf "$target" "$(cat <<EOF
 EXP_GROUP=$EXP_GROUP
-RUN_NAME=${study}__${CLINIC_EXPERIMENT}__gene_raw__${WSI_EXPERIMENT}
+RUN_NAME=${study}__${CLINIC_EXPERIMENT}__cell_norm__${WSI_EXPERIMENT}
 PRESET=$preset
 STUDY=$study
 CLINIC_EXPERIMENT=$CLINIC_EXPERIMENT
@@ -103,4 +103,4 @@ echo "Skipped existing configs: $skipped"
 echo "Studies: ${studies[*]}"
 echo "Presets: ${presets[*]}"
 echo "Experiment group: $EXP_GROUP"
-echo "Run name pattern: {study}__${CLINIC_EXPERIMENT}__gene_raw__${WSI_EXPERIMENT}"
+echo "Run name pattern: {study}__${CLINIC_EXPERIMENT}__cell_norm__${WSI_EXPERIMENT}"

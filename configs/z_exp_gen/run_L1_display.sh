@@ -62,7 +62,7 @@ run_table1() {
 run_table2() {
     "$PYTHON_BIN" results_display/scripts/Table2_Modality_Missing_Tset.py \
         --group-dir Table2_Baselines_L1 \
-        --run-suffix L1__gene_raw__uni_v1 \
+        --run-suffix L1__cell_norm__uni_v1 \
         --output_root "$OUT_ROOT"
 }
 

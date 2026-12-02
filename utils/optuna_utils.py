@@ -13,15 +13,17 @@ OPTUNA_GENE_EXPERIMENT = "scFoundation_embedding_cell_norm"
 # Edit a number here to change that dataset's cutoff. There is no CLI flag.
 # The trial objective (mean of dataset means) is never thresholded.
 OPTUNA_STUDY_MIN_CINDEX = {
-    "tcga_kirp": 0.8115,
+    "tcga_kirp": 0.82,
     "tcga_coad": 0.6611,
-    "tcga_kirc": 0.6895,
+    "tcga_kirc": 0.73,
     "tcga_brca": 0.6588,
     "tcga_lihc": 0.7040,
-    # 肺癌队列小、fold 间方差大（LUAD 0.81±0.12 / LUSC 0.74±0.09），
-    # 下限取宽松值，避免误剪好 trial。
-    "tcga_luad": 0.60,
-    "tcga_lusc": 0.55,
+    # 2026-11-24 按新数据（KIRC 509 / KIRP 272 / LUAD 465 / LUSC 471 人）
+    # 重估：值为该队列 mosaic_surv 5 折 mean val c-index 略向下取整。
+    # KICH（65 人 / 9 事件）fold 间方差大，取宽松下限避免误剪。
+    "tcga_kich": 0.60,
+    "tcga_luad": 0.62,
+    "tcga_lusc": 0.56,
 }
 
 

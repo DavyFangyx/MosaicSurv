@@ -186,6 +186,54 @@ def _hgcn_in_mask_for_case(args, case_id, *, training):
     return []
 
 
+def _hgcn_use_type_for_case(args, case_id, *, training, available_types=None):
+    """Route HGCN branches through modalities actually observed for this case."""
+    requested = list(args.train_use_type) if args.train_use_type is not None else ["img", "rna", "cli"]
+    if getattr(args, "missing_mode", "model_gen") == "unified_mask_csv":
+        mask = np.asarray(_hgcn_in_mask_for_case(args, case_id, training=training), dtype=bool).reshape(-1)
+        if len(mask) != len(requested):
+            raise ValueError(
+                f"Case {case_id!r} unified mask has {len(mask)} entries, "
+                f"but train_use_type has {len(requested)} modalities."
+            )
+        requested = [name for index, name in enumerate(requested) if not bool(mask[index])]
+    if available_types is not None:
+        missing_graph = [name for name in requested if name not in available_types]
+        if missing_graph and getattr(args, "missing_mode", "model_gen") == "unified_mask_csv":
+            raise ValueError(
+                f"Case {case_id!r} unified mask marks modalities observed but graph data is missing: {missing_graph}."
+            )
+        requested = [name for name in requested if name in available_types]
+    return requested
+
+
+def _hgcn_safe_ci(predictions, patient_and_time, patient_sur_type):
+    if not predictions:
+        return float("nan")
+    try:
+        return get_val_ci(predictions, patient_and_time, patient_sur_type)
+    except ZeroDivisionError:
+        return float("nan")
+    except ValueError as exc:
+        message = str(exc).lower()
+        if "admissible" in message or "pairs" in message or "event" in message:
+            return float("nan")
+        raise
+
+
+def _hgcn_require_observed_case(args, case_id, use_type):
+    if use_type:
+        return
+    requested = list(args.train_use_type or [])
+    if (
+        getattr(args, "missing_mode", "model_gen") == "unified_mask_csv"
+        and set(requested) == {"img", "rna", "cli"}
+    ):
+        raise ValueError(
+            f"Case {case_id!r} has no observed modality for the full HGCN Table3 request."
+        )
+
+
 
 def prediction(all_data,v_model,val_id,patient_and_time,patient_sur_type,args):
     v_model.eval()
@@ -203,10 +251,16 @@ def prediction(all_data,v_model,val_id,patient_and_time,patient_sur_type,args):
         for i_batch, id in enumerate(val_id):
 
             graph = all_data[id].to(device)
-            if args.train_use_type != None:
-                use_type_eopch = args.train_use_type
-            else:
-                use_type_eopch = graph.data_type
+            use_type_eopch = _hgcn_use_type_for_case(
+                args,
+                id,
+                training=False,
+                available_types=set(graph.data_type),
+            )
+            if not use_type_eopch:
+                _hgcn_require_observed_case(args, id, use_type_eopch)
+                print(f"[HGCN] case {id} has no observed requested modality; no prediction for this case.", flush=True)
+                continue
             mask = _hgcn_in_mask_for_case(args, id, training=False)
             out_pre,out_fea,out_att,_ = v_model(graph,args.train_use_type,use_type_eopch,mask,mix=args.mix)
             lbl_pred = out_pre[0]
@@ -233,21 +287,21 @@ def prediction(all_data,v_model,val_id,patient_and_time,patient_sur_type,args):
     survtime_all = np.asarray(survtime_all)
     status_all = np.asarray(status_all)
 #     print(lbl_pred_all,survtime_all,status_all)
-    loss_surv = _neg_partial_log(lbl_pred_all, survtime_all, status_all)
+    loss_surv = _neg_partial_log(lbl_pred_all, survtime_all, status_all) if lbl_pred_all is not None else None
     loss = loss_surv
 
-    val_ci_ = get_val_ci(val_pre_time,patient_and_time,patient_sur_type)
-    val_ci_img_ = 0 
-    val_ci_rna_ = 0 
-    val_ci_cli_ = 0
+    val_ci_ = _hgcn_safe_ci(val_pre_time,patient_and_time,patient_sur_type)
+    val_ci_img_ = float("nan")
+    val_ci_rna_ = float("nan")
+    val_ci_cli_ = float("nan")
 
-    if 'img' in args.train_use_type :
-        val_ci_img_ = get_val_ci(val_pre_time_img,patient_and_time,patient_sur_type)
-    if 'rna' in args.train_use_type :
-        val_ci_rna_ = get_val_ci(val_pre_time_rna,patient_and_time,patient_sur_type)
-    if 'cli' in args.train_use_type :
-        val_ci_cli_ = get_val_ci(val_pre_time_cli,patient_and_time,patient_sur_type)
-    return loss.item(), val_ci_, val_ci_img_, val_ci_rna_, val_ci_cli_
+    if val_pre_time_img:
+        val_ci_img_ = _hgcn_safe_ci(val_pre_time_img,patient_and_time,patient_sur_type)
+    if val_pre_time_rna:
+        val_ci_rna_ = _hgcn_safe_ci(val_pre_time_rna,patient_and_time,patient_sur_type)
+    if val_pre_time_cli:
+        val_ci_cli_ = _hgcn_safe_ci(val_pre_time_cli,patient_and_time,patient_sur_type)
+    return (loss.item() if loss is not None else float("nan")), val_ci_, val_ci_img_, val_ci_rna_, val_ci_cli_
     
         
 def _neg_partial_log(prediction, T, E):
@@ -259,7 +313,7 @@ def _neg_partial_log(prediction, T, E):
             R_matrix_train[i, j] = T[j] >= T[i]
 
     train_R = torch.FloatTensor(R_matrix_train)
-    train_R = train_R.cuda()
+    train_R = train_R.to(device)
 
     train_ystatus = torch.tensor(np.array(E),dtype=torch.float).to(device)
 
@@ -322,25 +376,30 @@ def train_a_epoch(model,train_data,all_data,patient_and_time,patient_sur_type,ba
     for i_batch,id in enumerate(train_data):
         
         iter += 1 
-        num_of_model = len(all_data[id].data_type)
+        graph = all_data[id].to(device)
+        use_type_eopch = _hgcn_use_type_for_case(
+            args,
+            id,
+            training=True,
+            available_types=set(graph.data_type),
+        )
+        if not use_type_eopch:
+            _hgcn_require_observed_case(args, id, use_type_eopch)
+            print(f"[HGCN] case {id} has no observed requested modality; excluded from this Cox batch.", flush=True)
+            continue
         mask = _hgcn_in_mask_for_case(args, id, training=True)
         
         if len(args.train_use_type) == 1:
             assert args.format_of_coxloss == 'one' and args.add_mse_loss_of_mae == False
-            if args.train_use_type[0] in all_data[id].data_type:
-                graph = all_data[id].to(device)
-                out_pre,out_fea,out_att,fea_dict = model(graph,args.train_use_type,args.train_use_type,mix=args.mix) 
-                lbl_pred = out_pre[0]
-                use_type_eopch = args.train_use_type
-                num_of_model = 1
+            out_pre,out_fea,out_att,fea_dict = model(graph,args.train_use_type,use_type_eopch,mask,mix=args.mix)
+            lbl_pred = out_pre[0]
+            num_of_model = 1
         else:
             if args.train_use_type!=None:
-                use_type_eopch = args.train_use_type
-                num_of_model = len(use_type_eopch)                
+                num_of_model = len(use_type_eopch)
             else:
                 use_type_eopch = all_data[id].data_type
-            graph = all_data[id].to(device)
-            out_pre,out_fea,out_att,fea_dict = model(graph,use_type_eopch,use_type_eopch,mask,mix=args.mix)
+            out_pre,out_fea,out_att,fea_dict = model(graph,args.train_use_type,use_type_eopch,mask,mix=args.mix)
             lbl_pred = out_pre[0]
 
         if len(args.train_use_type) == 1 and args.train_use_type[0] not in all_data[id].data_type:
@@ -350,9 +409,11 @@ def train_a_epoch(model,train_data,all_data,patient_and_time,patient_sur_type,ba
 
 
                         
-            if args.add_mse_loss_of_mae:
+            # Table3 masks denote absent data, so masked slots have no reconstruction targets.
+            # Complete-case model_gen augmentation keeps the native masked-token loss.
+            if args.add_mse_loss_of_mae and getattr(args, "missing_mode", "model_gen") != "unified_mask_csv":
                  mask_bool = torch.as_tensor(mask, dtype=torch.bool, device=device).view(-1)
-                 if bool(mask_bool.any()):
+                 if bool(mask_bool.any()) and fea_dict.get("mae_out") is not None:
                      mse_loss_of_mae += args.mse_loss_of_mae_factor * mes_loss_of_mae(
                          input=fea_dict['mae_out'][mask_bool],
                          target=fea_dict['mae_labels'][mask_bool]
@@ -483,18 +544,18 @@ def train_a_epoch(model,train_data,all_data,patient_and_time,patient_sur_type,ba
             cli_loss_surv = 0.0
             iter = 0            
 
-    t_train_ci_img = 0
-    t_train_ci_rna = 0
-    t_train_ci_cli = 0
+    t_train_ci_img = float("nan")
+    t_train_ci_rna = float("nan")
+    t_train_ci_cli = float("nan")
     all_loss = all_loss/len(train_data)*batch_size
-    t_train_ci = get_val_ci(train_pre_time,patient_and_time,patient_sur_type)
+    t_train_ci = _hgcn_safe_ci(train_pre_time,patient_and_time,patient_sur_type)
     if len(args.train_use_type) != 1:
-        if 'img' in args.train_use_type :
-            t_train_ci_img = get_val_ci(train_pre_time_img,patient_and_time,patient_sur_type)
-        if 'rna' in args.train_use_type :
-            t_train_ci_rna = get_val_ci(train_pre_time_rna,patient_and_time,patient_sur_type)
-        if 'cli' in args.train_use_type :
-            t_train_ci_cli = get_val_ci(train_pre_time_cli,patient_and_time,patient_sur_type)
+        if train_pre_time_img:
+            t_train_ci_img = _hgcn_safe_ci(train_pre_time_img,patient_and_time,patient_sur_type)
+        if train_pre_time_rna:
+            t_train_ci_rna = _hgcn_safe_ci(train_pre_time_rna,patient_and_time,patient_sur_type)
+        if train_pre_time_cli:
+            t_train_ci_cli = _hgcn_safe_ci(train_pre_time_cli,patient_and_time,patient_sur_type)
 
     return all_loss,t_train_ci,t_train_ci_img,t_train_ci_rna,t_train_ci_cli
 

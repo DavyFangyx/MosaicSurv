@@ -5,7 +5,7 @@ This is a qualitative check: completed features should overlap the real cloud
 instead of collapsing to a single mean patient.
 
 The reducer follows results_display/scripts/backup/scripts/clip_alignment_vis.py.
-Results go under results_display/FigD_Generated_Heatmaps/<dataset>/fold<k>/<poe_model>/embedding/...
+Results go under results_display/FigD_Generated_Heatmaps/<dataset>_fold<k>_<poe_model>/embedding/...
 
 Example:
 conda activate SurvPGC
@@ -48,6 +48,7 @@ from dataset_deployment.registry import DATASET_CONFIGS, infer_standard_paths
 from dataset_deployment.workspace_features import resolve_case_feature_path
 from models.missing_modality_baselines.common import apply_eval_subset
 from model_names import MAIN_MODEL, canonical_model_key  # noqa: E402
+from Table4_Abaltion_Test_Cindex_Main import PCG_SELECTION_GROUP_DIR, PCG_SELECTION_MODELS
 
 
 GROUP_DIR = "Table1_Cindex_Main"
@@ -179,10 +180,15 @@ def find_poe_ckpt(args, study, poe_model):
             / f"L0_{study_tag}_poe_model_val"
         )
     else:
-        # 变体模型 checkpoint 在 Table4 消融批次里（单组方案，目录无 run_id 后缀）
+        # 四个重新选点的变体共用正式批次，其余变体保留原来源。
+        variant_group = (
+            PCG_SELECTION_GROUP_DIR
+            if args.test_dir == "L0Test" and poe_model in PCG_SELECTION_MODELS
+            else VARIANT_GROUP_DIR
+        )
         poe_root = (
             args.results_root
-            / VARIANT_GROUP_DIR
+            / variant_group
             / f"{study}__cell_norm__{args.wsi_experiment}"
         )
     matches = sorted(poe_root.glob(f"**/{poe_model}/s_{args.fold}_checkpoint.pt"))
@@ -443,7 +449,7 @@ def main(args=None):
     config = DATASET_CONFIGS[study]
     metadata = pd.read_csv(PROJECT_ROOT / config.metadata_csv)
     output_root = args.output_dir or (
-        PROJECT_ROOT / "results_display" / OUTPUT_SERIES / display / f"fold{args.fold}" / poe_model_name / OUTPUT_EXPERIMENT
+        PROJECT_ROOT / "results_display" / OUTPUT_SERIES / f"{display}_fold{args.fold}_{poe_model_name}" / OUTPUT_EXPERIMENT
     )
     output_root = Path(output_root)
     output_root.mkdir(parents=True, exist_ok=True)

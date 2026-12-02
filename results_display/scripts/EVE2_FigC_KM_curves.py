@@ -121,14 +121,37 @@ def build_majority_result(model: str, thresholds: dict[int, float], target: str)
 
     low_mask = groups == 0
     high_mask = groups == 1
+    model_type = "Ours" if model == "mosaic_surv" else BASELINE_TYPE.get(model, "Other")
     if low_mask.sum() == 0 or high_mask.sum() == 0:
-        print(f"[WARN] {model}: single-group after majority vote -> skip")
-        return None
+        # 单组退化（如 CPTAC-COAD 的 SNN-clinic 全部落入低危组）：无法做两组 KM/HR。
+        # 保留人数/事件记录，HR/p 置 None（CSV 写 "-"），KM 图不画。
+        print(f"[WARN] {model}: single-group after majority vote -> keep row, HR/p as '-'")
+        return KMResult(
+            model_type=model_type,
+            model=model_display_name(model),
+            times=t_arr,
+            events=e_arr,
+            groups=groups,
+            n=len(case_ids),
+            n_low=int(low_mask.sum()),
+            n_high=int(high_mask.sum()),
+            events_low=int(e_arr[low_mask].sum()),
+            events_high=int(e_arr[high_mask].sum()),
+            median_risk=float(np.mean(list(thresholds.values()))),
+            logrank_p=None,
+            hr=None,
+            hr_ci_lo=None,
+            hr_ci_hi=None,
+            hr_wald_p=None,
+            km_low=None,
+            km_high=None,
+            censor_low=None,
+            censor_high=None,
+        )
 
     km_low = kaplan_meier(t_arr[low_mask], e_arr[low_mask])
     km_high = kaplan_meier(t_arr[high_mask], e_arr[high_mask])
     cox = coxph_efron(t_arr, e_arr, groups.astype(float))
-    model_type = "Ours" if model == "mosaic_surv" else BASELINE_TYPE.get(model, "Other")
     return KMResult(
         model_type=model_type,
         model=model_display_name(model),
@@ -175,7 +198,7 @@ def write_stats_with_thresholds(results: list[KMResult], thresholds_by_model: di
             **{f"tau_fold{k}": thresholds[k] for k in sorted(thresholds)},
         })
     (OUTPUT_ROOT / target).mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(OUTPUT_ROOT / target / "km_stats.csv", index=False)
+    pd.DataFrame(rows).fillna("-").to_csv(OUTPUT_ROOT / target / "km_stats.csv", index=False)
     print(f"[WRITE] {OUTPUT_ROOT / target / 'km_stats.csv'}")
 
 
@@ -203,14 +226,18 @@ def main() -> None:
             if result is None:
                 continue
             results.append(result)
+            if result.hr is None:
+                print(f"[KM] {model}: single-group -> no KM plot, row kept with HR/p='-'")
+                continue
             plot_per_model(result, OUTPUT_ROOT / target / "per_model",
                            time_unit=args.time_unit, annotate_hr=args.annotate_hr)
             print(f"[KM] {model}: n={result.n} low={result.n_low} high={result.n_high} "
                   f"HR={result.hr:.2f} ({result.hr_ci_lo:.2f}-{result.hr_ci_hi:.2f}) p={result.logrank_p:.4f}")
 
-        if results:
+        plottable = [r for r in results if r.hr is not None]
+        if plottable:
             plot_all_models(
-                results,
+                plottable,
                 OUTPUT_ROOT / target / "all_models",
                 title=f"EVE2: {target} risk stratification (threshold = {source} train median, 5-fold majority vote)",
                 time_unit=args.time_unit,

@@ -11,8 +11,8 @@ The ablation tables are defined in z_temp/Table4/ablation_checklist.md:
     C_loss      joint-loss terms (mosaic_surv_kl, mosaic_surv_nojeffreys,
                 mosaic_surv_detached)
 
-Every test is compared against the main model `mosaic_surv` (first row of
-each table). The whole batch uses the single unified MosaicSurv
+Every test is compared against the main model `mosaic_surv` (reference row
+last, after the variants, in each table). The whole batch uses the single unified MosaicSurv
 hyperparameters from configs/z_exp_gen/mosaic_hparams.sh（由
 configs/z_exp_gen/gen_Table4_Abaltion_Test_Cindex_Main.sh 生成，结果目录
 不带 run_id 后缀）。A1/A2/B/C 四张单因素对照表都进行。
@@ -57,6 +57,7 @@ from pathlib import Path
 import pandas as pd
 
 from model_names import display_name
+from archive_utils import read_fold_cindex
 
 
 GROUP_DIR = "Table4_Abaltion_Test/_Cindex_Main"
@@ -65,6 +66,19 @@ GROUP_DIR = "Table4_Abaltion_Test/_Cindex_Main"
 DISPLAY_DIR = "Table4_Abaltion_Test/_Cindex_Main"
 
 MAIN_MODEL = "mosaic_surv"
+PCG_SELECTION_GROUP_DIR = "Table4_Abaltion_Test/_Cindex_Main_pcg_select_v2"
+PCG_SELECTION_MODELS = {
+    "mosaic_surv_single_enum",
+    "mosaic_surv_multi",
+    "mosaic_surv_twostage",
+    "mosaic_surv_frozen",
+}
+# 未重训的消融变体以缺失批次（EVAL_MODALITIES=all 的那次正式运行）为统一来源
+MISSING_BATCH_GROUP_DIR = "Table4_Abaltion_Test/_Modality_Missing"
+MISSING_BATCH_MODELS = {
+    "mosaic_surv_noenum",
+    "mosaic_surv_nodropout",
+}
 
 GROUP_SPECS = {
     "A1_head": [
@@ -97,9 +111,18 @@ STUDIES = [
     "tcga_lusc",
 ]
 
-# 行标签用集中映射的论文正式名（Table4 汇总 CSV）
+# 行标签统一命名：主模型 MOSAIC-Surv、变体 MOSAIC-Surv w/ X（Table4 汇总 CSV）。
+def ablation_label(model: str) -> str:
+    name = display_name(model)
+    if name == "Mosaic-Surv (Ours)":
+        return "MOSAIC-Surv"
+    if name.startswith("Mosaic-Surv "):
+        return "MOSAIC-Surv" + name[len("Mosaic-Surv"):]
+    return name
+
+
 MODEL_LABELS = {
-    model: display_name(model)
+    model: ablation_label(model)
     for model in {
         MAIN_MODEL,
         *(model for models in GROUP_SPECS.values() for model in models),
@@ -165,9 +188,20 @@ def resolve_model_dir(run_dir: Path, model: str) -> Path | None:
     return None
 
 
-def resolve_result_csv(run_dir: Path, model: str) -> Path | None:
+def resolve_result_csv(
+    results_root: Path,
+    group_dir: str,
+    study: str,
+    run_dir: Path,
+    model: str,
+) -> Path | None:
     """Locate test_result.csv for one study/model in the Table4 batch dir."""
-    model_dir = resolve_model_dir(run_dir, model)
+    if group_dir == GROUP_DIR and model in PCG_SELECTION_MODELS:
+        model_dir = results_root / PCG_SELECTION_GROUP_DIR / f"{study}__cell_norm__uni_v1" / model
+    elif group_dir == GROUP_DIR and model in MISSING_BATCH_MODELS:
+        model_dir = results_root / MISSING_BATCH_GROUP_DIR / f"{study}__L0__cell_norm__uni_v1" / model
+    else:
+        model_dir = resolve_model_dir(run_dir, model)
     if model_dir is None:
         return None
     csv_path = model_dir / "test_result.csv"
@@ -201,7 +235,7 @@ def collect_run(
             )
         run_dir = run_dirs[0]
         for model in models:
-            result_csv = resolve_result_csv(run_dir, model)
+            result_csv = resolve_result_csv(results_root, group_dir, study, run_dir, model)
             stats = load_cindex_stats(result_csv) if result_csv is not None else None
             if stats is None:
                 missing.setdefault(model, []).append(study)
@@ -216,7 +250,8 @@ def build_table_frame(
     study_to_model_text: dict[str, dict[str, str]],
     group_key: str,
 ) -> pd.DataFrame:
-    specs = [MAIN_MODEL] + [model for model in GROUP_SPECS[group_key]]
+    # 行序：变体在前、主模型 MOSAIC-Surv 参考行最后。
+    specs = [model for model in GROUP_SPECS[group_key]] + [MAIN_MODEL]
     rows: list[dict[str, object]] = []
     for model in specs:
         row: dict[str, object] = {"model": MODEL_LABELS.get(model, model)}
@@ -237,6 +272,99 @@ def write_table(frame: pd.DataFrame, out_dir: Path, group_key: str) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out_path, index=False)
     print(f"[WRITE] {out_path.relative_to(project_root_from_script())}")
+
+
+PAPER_STUDIES = [
+    "tcga_brca", "tcga_coad", "tcga_kirc", "tcga_kirp",
+    "tcga_lihc", "tcga_luad", "tcga_lusc",
+]
+# 行序：变体在前、Full model 参考行（Reference）最后。
+PAPER_ABLATION_ROWS = [
+    ("Survival supervision", "Detached survival gradients", "mosaic_surv_detached"),
+    ("Survival supervision", "Two-stage training", "mosaic_surv_twostage"),
+    ("Survival supervision", "Frozen backbone", "mosaic_surv_frozen"),
+    ("Survival supervision", "w/o Pattern Enumeration", "mosaic_surv_noenum"),
+    ("Readout structure", "Shared Head + Enumeration", "mosaic_surv_single_enum"),
+    ("Readout structure", "Multi-Head", "mosaic_surv_multi"),
+    ("Regularization and augmentation", "KL instead of Jeffreys", "mosaic_surv_kl"),
+    ("Regularization and augmentation", "w/o Jeffreys", "mosaic_surv_nojeffreys"),
+    ("Regularization and augmentation", "w/o Modality Dropout", "mosaic_surv_nodropout"),
+    ("Reference", "Full model", MAIN_MODEL),
+]
+
+
+def _parse_numeric_mean(value: object) -> float | None:
+    text = str(value).strip()
+    if text in {"", "-", "nan", "None"}:
+        return None
+    try:
+        value = float(text.split("±", 1)[0].strip())
+        return value if math.isfinite(value) and 0.0 <= value <= 1.0 else None
+    except ValueError:
+        return None
+
+
+def write_paper_ablation_summary(
+    output_root: Path,
+    display_dir: str,
+    *,
+    results_root: Path,
+    group_dir: str,
+) -> Path:
+    """Write English ablation rows with Table1-style cohort mean ± fold SD.
+
+    The mean uses the same set of cohorts having result directories for this
+    batch. A missing/invalid model in one such cohort leaves its mean as '-'.
+    Cohorts without runs retain empty columns and do not change the mean scope.
+    """
+    out_dir = output_root / display_dir
+    run_dirs = {
+        study: [p for p in sorted((results_root / group_dir).glob(f"{study}__*")) if p.is_dir()]
+        for study in PAPER_STUDIES
+    }
+    mean_studies = [study for study in PAPER_STUDIES if run_dirs[study]]
+    print(f"[MEAN-SCOPE] {', '.join(mean_studies) or 'no available cohorts'}")
+    rows: list[dict[str, str]] = []
+    for group_label, variant, model in PAPER_ABLATION_ROWS:
+        row = {"Group": group_label, "Variant": variant}
+        means: dict[str, float] = {}
+        for study in PAPER_STUDIES:
+            row[study] = "-"
+            if not run_dirs[study]:
+                continue
+            if len(run_dirs[study]) != 1:
+                print(f"[WARN] Conflicting runs for {study}; writing '-'")
+                continue
+            path = resolve_result_csv(
+                results_root,
+                group_dir,
+                study,
+                run_dirs[study][0],
+                model,
+            )
+            try:
+                if path is None:
+                    raise FileNotFoundError("no result source resolved")
+                values = list(read_fold_cindex(path).values())
+                mean = sum(values) / len(values)
+                std = math.sqrt(sum((v - mean) ** 2 for v in values) / len(values))
+            except Exception as exc:
+                print(f"[WARN] Invalid {study}/{model}: {exc}; writing '-'")
+                continue
+            row[study] = f"{mean:.4f} ± {std:.4f}"
+            means[study] = mean
+        row["mean"] = (
+            f"{sum(means[study] for study in mean_studies) / len(mean_studies):.4f}"
+            if mean_studies and all(study in means for study in mean_studies) else "-"
+        )
+        rows.append(row)
+    out_path = out_dir / "summary_paper_ablation.csv"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=["Group", "Variant", *PAPER_STUDIES, "mean"]).to_csv(
+        out_path, index=False, encoding="utf-8-sig"
+    )
+    print(f"[WRITE] {out_path}")
+    return out_path
 
 
 def _unique_target(target: Path, occupied: set[Path]) -> Path:
@@ -377,6 +505,13 @@ def main() -> None:
     for group_key in GROUP_SPECS:
         frame = build_table_frame(study_to_model_text, group_key)
         write_table(frame, out_root, group_key)
+
+    write_paper_ablation_summary(
+        args.output_root,
+        args.display_dir,
+        results_root=args.results_root,
+        group_dir=args.group_dir,
+    )
 
     total_cells = len(STUDIES) * len(all_models)
     complete_cells = total_cells - sum(len(studies) for studies in missing.values())

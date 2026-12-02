@@ -1,6 +1,6 @@
 # CPTAC 预处理与外部前向口径
 
-初始调研：2026-10-14；现行代码与产出核对：2026-11-18。实验入口见 `z_temp/EVE/EVE_design.md`。
+初始调研：2026-10-14；代码与产出核对：2026-11-18。本文是外部数据构建参考，实验入口见 `z_temp/experiments/EVE/EVE_design.md`。
 
 ## 常规 P/G/C 特征
 
@@ -29,4 +29,4 @@
 
 ## 可用范围
 
-CPTAC-COAD 为 100 例/8 事件，BRCA 为 95 例/2 事件；低事件数限制估计精度。EVE1/2 已有产出，诊断和结果见 `z_temp/history/EVE/EVE_实验结果与诊断.md`。本次未改动外部影像、数据、分箱或实验代码。
+CPTAC-COAD 为 100 例/8 事件，BRCA 为 95 例/2 事件；低事件数限制估计精度。EVE1/2 的当前实验说明见 `z_temp/experiments/EVE/EVE_design.md`。本文不定义外部影像、数据、分箱或实验代码。

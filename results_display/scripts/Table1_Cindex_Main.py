@@ -30,14 +30,11 @@ LAYER_PREFIX_RE = re.compile(r"^(L\d+)")
 STUDY_SPECS = [
     ("BRCA", "tcga_brca"),
     ("COAD", "tcga_coad"),
-    ("KICH", "tcga_kich"),
     ("KIRC", "tcga_kirc"),
     ("KIRP", "tcga_kirp"),
     ("LIHC", "tcga_lihc"),
     ("LUAD", "tcga_luad"),
     ("LUSC", "tcga_lusc"),
-    ("PRAD", "tcga_prad"),
-    ("READ", "tcga_read"),
 ]
 # 主线 7 数据集（有 MosaicSurv ours 结果的 cohort）：原 5 数据集 + LUAD/LUSC。
 MAIN_DATASET_STUDIES = [
@@ -240,6 +237,8 @@ def collect_group(
 
         print(f"[KIND] {kind} | {study_dir.name}")
         for csv_path in sorted(study_dir.rglob("test_result.csv")):
+            if "eval_subsets" in csv_path.parts:
+                continue
             model = extract_model_name(kind, csv_path)
             stats = load_cindex_stats(csv_path)
             if stats is None:

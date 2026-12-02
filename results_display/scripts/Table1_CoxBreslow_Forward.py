@@ -41,6 +41,7 @@ from utils.survival_metrics import (
     AUC_LANDMARK_MONTHS,
     IBS_GRID_MONTHS,
     MIN_EVENTS_FOR_AUC,
+    landmark_has_cases_controls,
     breslow_survival,
     compute_ibs,
     compute_landmark_aucs,
@@ -143,7 +144,8 @@ def process_model_dir(model_dir: Path, folds: list[int], out_csv: Path) -> None:
     cens_arr = patients[dataset_factory.censorship_var].to_numpy()
     keep = time_arr >= 0.0
     cohort_surv = Surv.from_arrays(
-        event=(1.0 - cens_arr[keep]) > 0.5, time=time_arr[keep]
+        event=(1.0 - cens_arr[keep]) > 0.5,
+        time=time_arr[keep].astype(np.float32).astype(np.float64),
     )
 
     csv_path = model_dir / "test_result.csv"
@@ -246,8 +248,8 @@ def process_model_dir(model_dir: Path, folds: list[int], out_csv: Path) -> None:
             )
             row[f"n_events_{int(landmark)}"] = n_events
             if (
-                test_min <= landmark <= test_max
-                and n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 5)
+                n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 1)
+                and landmark_has_cases_controls(test_times, test_cens, landmark)
             ):
                 available.append(landmark)
         for landmark in AUC_LANDMARK_MONTHS:

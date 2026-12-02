@@ -38,9 +38,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.colors import TwoSlopeNorm
 from matplotlib.ticker import MultipleLocator
 
 from archive_utils import archive_existing_artifacts
+from archive_utils import read_fold_cindex, validate_summary_long
 from model_names import FORMAL_NAMES, MAIN_MODEL
 
 plt.style.use("seaborn-v0_8-whitegrid")
@@ -60,6 +62,7 @@ STUDY_SPECS = [
     ("LUSC", "tcga_lusc", "#666666"),
 ]
 TEST_SUBSETS = ["P", "C", "G", "PG", "PC", "CG", "PCG"]
+PAPER_INPUT_ORDER = ["P", "C", "G", "PC", "PG", "CG", "PCG"]
 MISSING_PATTERNS = [
     "p60_0_0",
     "p0_60_0",
@@ -96,6 +99,17 @@ MODEL_STYLES = {
     "hgcn": ("^", "--"),
     "modality_concat__resampler__mean": ("s", "-."),
 }
+RADAR_TEST_SUBSETS = ["P", "C", "G", "PC", "PG", "CG", "PCG"]
+RADAR_MODEL_LABELS = {
+    MAIN_MODEL: "MOSAIC-Surv",
+    "modality_concat__resampler__mean": "Concat-mean",
+    "hgcn": "HGCN",
+}
+RADAR_MODEL_COLORS = {
+    MAIN_MODEL: "#d62728",
+    "modality_concat__resampler__mean": "#2ca02c",
+    "hgcn": "#7f7f7f",
+}
 EXTRA_MODEL_MARKERS = ["s", "D", "v", "P", "X"]
 EXTRA_MODEL_LINESTYLES = ["-.", ":", (0, (5, 1, 1, 1)), (0, (3, 1, 1, 1, 1, 1))]
 STABILITY_METRIC_NAMES = [
@@ -128,21 +142,6 @@ def mean_std(values: list[float]) -> Stats | None:
     mean = sum(values) / len(values)
     variance = sum((value - mean) ** 2 for value in values) / len(values)
     return mean, math.sqrt(variance)
-
-
-def load_cindex_values(csv_path: Path, column: str = "test_cindex") -> list[float]:
-    values: list[float] = []
-    with csv_path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        for row in reader:
-            raw = row.get(column, "")
-            if raw in ("", None):
-                continue
-            try:
-                values.append(float(raw))
-            except ValueError:
-                continue
-    return values
 
 
 def parse_run_dir(run_dir: Path) -> tuple[str, str] | None:
@@ -208,41 +207,31 @@ def load_subset_stats(model_dir: Path) -> dict[str, Stats]:
     summary_path = model_dir / "eval_subsets" / "summary_long.csv"
     if summary_path.is_file():
         try:
-            subset_values: dict[str, list[float]] = {subset: [] for subset in TEST_SUBSETS}
-            with summary_path.open(newline="", encoding="utf-8") as handle:
-                reader = csv.DictReader(handle)
-                for row in reader:
-                    subset = str(row.get("subset", "")).strip()
-                    if subset not in subset_values:
-                        continue
-                    raw = row.get("test_cindex", "")
-                    if raw in ("", None):
-                        continue
-                    try:
-                        subset_values[subset].append(float(raw))
-                    except ValueError:
-                        continue
-            for subset, values in subset_values.items():
-                stats = mean_std(values)
-                if stats is None:
-                    continue
-                subset_to_stats[subset] = stats
-            if subset_to_stats:
-                return subset_to_stats
+            summary_values = validate_summary_long(summary_path, TEST_SUBSETS)
         except Exception as exc:
-            print(f"[WARN] Cannot read {summary_path}: {exc}")
+            print(f"[WARN] Invalid summary {summary_path}: {exc}; all subsets for this model are '-'")
+            return {}
+    else:
+        summary_values = None
 
     for subset in TEST_SUBSETS:
         csv_path = model_dir / "eval_subsets" / subset / "test_result.csv"
         if not csv_path.is_file():
+            print(f"[WARN] Missing {csv_path}; writing '-' for subset {subset}")
             continue
         try:
-            stats = mean_std(load_cindex_values(csv_path))
+            values = read_fold_cindex(csv_path)
+            if summary_values is not None:
+                if subset not in summary_values:
+                    raise ValueError("summary_long.csv has incomplete/invalid fold coverage for this subset")
+                expected = summary_values[subset]
+                if values != expected:
+                    raise ValueError("summary_long.csv and subset CSV fold/C-index values disagree")
+            stats = mean_std(list(values.values()))
         except Exception as exec_exc:
-            print(f"[WARN] Cannot read {csv_path}: {exec_exc}")
+            print(f"[WARN] Invalid subset result {csv_path}: {exec_exc}; writing '-' for subset {subset}")
             continue
         if stats is None:
-            print(f"[WARN] Empty test_cindex in {csv_path}")
             continue
         subset_to_stats[subset] = stats
     return subset_to_stats
@@ -256,14 +245,15 @@ def collect_group(
 ) -> SubsetTables:
     results_dir = results_root / group_dir
     if not results_dir.is_dir():
-        raise FileNotFoundError(f"Missing results directory: {results_dir}")
+        print(f"[WARN] Missing results directory: {results_dir}; writing '-'")
+        return {subset: {study: {} for _, study, _ in STUDY_SPECS} for subset in TEST_SUBSETS}
 
     requested = set(model_names) if model_names else None
     valid_studies = {study for _, study, _ in STUDY_SPECS}
     tables: SubsetTables = {
         subset: {study: {} for _, study, _ in STUDY_SPECS} for subset in TEST_SUBSETS
     }
-
+    candidates: dict[tuple[str, str], list[Path]] = {}
     for run_dir in sorted(path for path in results_dir.iterdir() if path.is_dir()):
         parsed = parse_run_dir(run_dir)
         if parsed is None:
@@ -271,6 +261,13 @@ def collect_group(
         study, pattern = parsed
         if study not in valid_studies or pattern not in MISSING_PATTERNS:
             continue
+        candidates.setdefault((study, pattern), []).append(run_dir)
+
+    for (study, pattern), run_dirs in sorted(candidates.items()):
+        if len(run_dirs) != 1:
+            print(f"[WARN] Multiple run dirs for {study}/{pattern}: {[path.name for path in run_dirs]}; writing '-' for this experiment key")
+            continue
+        run_dir = run_dirs[0]
 
         model_dirs = discover_model_dirs(run_dir, requested)
         if not model_dirs:
@@ -294,6 +291,16 @@ def collect_group(
     return tables
 
 
+def discover_all_model_names(results_root: Path, group_dir: str) -> list[str]:
+    results_dir = results_root / group_dir
+    names: set[str] = set()
+    if results_dir.is_dir():
+        for run_dir in results_dir.iterdir():
+            if run_dir.is_dir() and parse_run_dir(run_dir) is not None:
+                names.update(child.name for child in run_dir.iterdir() if is_model_dir(child))
+    return sorted(names, key=model_sort_key)
+
+
 def write_subset_table(
     subset: str,
     study_to_model_stats: dict[str, dict[str, dict[str, Stats]]],
@@ -305,8 +312,6 @@ def write_subset_table(
         model_map = study_to_model_stats.get(study, {})
         for model_name in model_names:
             pattern_map = model_map.get(model_name, {})
-            if not pattern_map:
-                continue
             row = {"dataset": study, "model": display_model_name(model_name)}
             for pattern in MISSING_PATTERNS:
                 stats = pattern_map.get(pattern)
@@ -324,7 +329,7 @@ def write_subset_table(
 def stability_model_values(
     tables: SubsetTables, subset: str, model_names: list[str]
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """model -> dataset(+Mean) -> metric -> value；与 stability_summary.csv 同源。"""
+    """curve_std 为七种训练缺失配置的均值之间的总体 SD；与 stability_summary.csv 同源。"""
     dataset_labels = [label for label, _, _ in STUDY_SPECS]
     model_values: dict[str, dict[str, dict[str, float]]] = {}
     for model_name in model_names:
@@ -347,7 +352,7 @@ def stability_model_values(
                     abs(right - left) for left, right in zip(means, means[1:])
                 ),
             }
-        if dataset_values:
+        if len(dataset_values) == len(STUDY_SPECS):
             dataset_values["Mean"] = {
                 name: sum(dataset[name] for dataset in dataset_values.values())
                 / len(dataset_values)
@@ -383,15 +388,16 @@ def write_stability_summary(
             main_value = main_values.get(label, {}).get(metric_name)
             hgcn = hgcn_values.get(label, {}).get(metric_name)
             if main_value is None and hgcn is None:
-                continue
-            delta = hgcn - main_value if main_value is not None and hgcn is not None else None
+                delta = None
+            else:
+                delta = hgcn - main_value if main_value is not None and hgcn is not None else None
             rows.append(
                 {
                     "metric": metric_name,
                     "dataset": label,
-                    main_display: f"{main_value:.4f}" if main_value is not None else "",
-                    hgcn_display: f"{hgcn:.4f}" if hgcn is not None else "",
-                    delta_display: f"{delta:.4f}" if delta is not None else "",
+                    main_display: f"{main_value:.4f}" if main_value is not None else "-",
+                    hgcn_display: f"{hgcn:.4f}" if hgcn is not None else "-",
+                    delta_display: f"{delta:.4f}" if delta is not None else "-",
                 }
             )
 
@@ -663,7 +669,7 @@ def write_stability_figure(
         wspace=0.30,
         hspace=0.32,
     )
-    cmap = plt.get_cmap("RdYlGn")
+    cmap = plt.get_cmap("RdBu_r")  # 白为基准（0），红蓝为两端（发散）
     last_im = None
     for idx, subset in enumerate(TEST_SUBSETS):
         row, col = divmod(idx, 3)
@@ -680,6 +686,8 @@ def write_stability_figure(
                 if not np.isfinite(value):
                     ax.text(c, r, "-", ha="center", va="center", fontsize=8, color="0.3")
                     continue
+                # 深色底用白字，浅色底用黑字，保证数值可读
+                text_color = "white" if abs(value) / scale > 0.55 else "black"
                 ax.text(
                     c,
                     r,
@@ -687,7 +695,7 @@ def write_stability_figure(
                     ha="center",
                     va="center",
                     fontsize=7,
-                    color="black",
+                    color=text_color,
                 )
         ax.set_xticks(range(len(dataset_labels)))
         ax.set_xticklabels(dataset_labels, fontsize=7)
@@ -716,6 +724,480 @@ def write_stability_figure(
     fig.savefig(out_path, dpi=300, facecolor="white", bbox_inches="tight")
     plt.close(fig)
     return out_path
+
+
+def write_train_missing_rate_radar(
+    tables: SubsetTables, figure_dir: Path, *, by_pattern: bool = False
+) -> Path:
+    """Write the 2x4 Table 3 radar figure from raw fold-derived means.
+
+    Each vertex is an equal-weight mean across all seven cohorts.  A missing
+    cohort leaves that vertex as NaN, so no six-cohort fallback, zero fill, or
+    interpolation can enter the plot.
+    """
+    model_ids = [MAIN_MODEL, "modality_concat__resampler__mean", "hgcn"]
+
+    def aggregate(subset: str, model_name: str, pattern: str) -> float:
+        values: list[float] = []
+        for _, study, _ in STUDY_SPECS:
+            stats = tables.get(subset, {}).get(study, {}).get(model_name, {}).get(pattern)
+            if stats is None or not np.isfinite(stats[0]):
+                return float("nan")
+            values.append(float(stats[0]))
+        return sum(values) / len(values) if len(values) == len(STUDY_SPECS) else float("nan")
+
+    values_by_panel: dict[str, dict[str, list[float]]] = {}
+    finite_values: list[float] = []
+    panel_keys = MISSING_PATTERNS if by_pattern else RADAR_TEST_SUBSETS
+    axis_labels = RADAR_TEST_SUBSETS if by_pattern else [PATTERN_LABELS[p] for p in MISSING_PATTERNS]
+    for panel_key in panel_keys:
+        values_by_panel[panel_key] = {}
+        for model_name in model_ids:
+            values = (
+                [aggregate(subset, model_name, panel_key) for subset in RADAR_TEST_SUBSETS]
+                if by_pattern else [aggregate(panel_key, model_name, pattern) for pattern in MISSING_PATTERNS]
+            )
+            values_by_panel[panel_key][model_name] = values
+            finite_values.extend(value for value in values if np.isfinite(value))
+
+    if finite_values:
+        radial_min = math.floor(min(finite_values) * 20.0) / 20.0
+        radial_max = math.ceil(max(finite_values) * 20.0) / 20.0
+        if radial_max <= radial_min:
+            radial_max = radial_min + 0.05
+    else:
+        radial_min, radial_max = 0.40, 0.80
+    radial_ticks = np.arange(radial_min, radial_max + 0.025, 0.05)
+    theta = np.linspace(0.0, 2.0 * np.pi, len(axis_labels), endpoint=False)
+    theta_closed = np.r_[theta, theta[0]]
+
+    fig = plt.figure(figsize=(15.0, 8.4), facecolor="white")
+    grid = fig.add_gridspec(2, 4, left=0.045, right=0.985, top=0.82, bottom=0.105, wspace=0.22, hspace=0.30)
+    for index, panel_key in enumerate(panel_keys):
+        row, col = divmod(index, 4)
+        ax = fig.add_subplot(grid[row, col], projection="polar")
+        ax.set_facecolor("white")
+        ax.set_theta_offset(np.pi / 2.0)
+        ax.set_theta_direction(-1)
+        ax.set_xticks(theta)
+        ax.set_xticklabels(axis_labels, fontsize=8)
+        ax.tick_params(axis="x", pad=5)
+        ax.set_ylim(radial_min, radial_max)
+        ax.set_yticks(radial_ticks)
+        ax.set_yticklabels([f"{tick:.2f}" for tick in radial_ticks], fontsize=7, color="0.35")
+        ax.set_rlabel_position(22.5)
+        ax.grid(color="0.78", linestyle="-", linewidth=0.7)
+        ax.spines["polar"].set_color("0.35")
+        ax.spines["polar"].set_linewidth(0.8)
+        ax.set_title(
+            f"Train missing: {PATTERN_LABELS[panel_key]}" if by_pattern else f"Test subset {panel_key}",
+            fontsize=10, pad=17
+        )
+        for model_name in model_ids:
+            values = values_by_panel[panel_key][model_name]
+            values_closed = np.r_[values, values[0]]
+            is_main = model_name == MAIN_MODEL
+            ax.plot(
+                theta_closed,
+                values_closed,
+                color=RADAR_MODEL_COLORS[model_name],
+                linewidth=2.4 if is_main else 1.25,
+                alpha=1.0 if is_main else 0.72,
+                solid_capstyle="round",
+                zorder=3 if is_main else 2,
+                label=RADAR_MODEL_LABELS[model_name],
+            )
+
+    legend_ax = fig.add_subplot(grid[1, 3])
+    legend_ax.axis("off")
+    legend_handles = [
+        Line2D(
+            [0], [0], color=RADAR_MODEL_COLORS[model_name],
+            linewidth=2.4 if model_name == MAIN_MODEL else 1.25,
+            alpha=1.0 if model_name == MAIN_MODEL else 0.72,
+            label=RADAR_MODEL_LABELS[model_name],
+        )
+        for model_name in model_ids
+    ]
+    legend_ax.legend(legend_handles, [handle.get_label() for handle in legend_handles], loc="center", frameon=False, fontsize=10, handlelength=2.8)
+    fig.suptitle(
+        "Table 3 · Inference inputs by training missing pattern" if by_pattern
+        else "Table 3 · Train-missing-rate comparison", fontsize=14, y=0.965
+    )
+    fig.text(
+        0.5,
+        0.035,
+        ("Panels: training missing rates (P/G/C, %). Axes: inference inputs. Values: seven-cohort mean C-index."
+         if by_pattern else "Axes: training missing rates (P/G/C, %). Values: equal-weight means of seven-cohort five-fold C-index means.\n"
+         "Radar area is not a stability measure."),
+        ha="center",
+        fontsize=9,
+        color="0.25",
+    )
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    out_path = figure_dir / ("train_missing_rate_radar_by_pattern.png" if by_pattern else "train_missing_rate_radar.png")
+    fig.savefig(out_path, dpi=300, facecolor="white", bbox_inches="tight")
+    fig.savefig(out_path.with_suffix(".pdf"), facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    print(f"[WRITE] {out_path}")
+    print(f"[WRITE] {out_path.with_suffix('.pdf')}")
+    return out_path
+
+
+def write_paper_train_missing_panels(
+    tables: SubsetTables,
+    figure_dir: Path,
+) -> tuple[Path, Path]:
+    """Write the two-panel paper summary using cohort-first aggregation."""
+    methods = [MAIN_MODEL, "modality_concat__resampler__mean", "hgcn"]
+    labels = {MAIN_MODEL: "MOSAIC-Surv", "modality_concat__resampler__mean": "Concat-mean", "hgcn": "HGCN"}
+    colors = RADAR_MODEL_COLORS
+    x = np.arange(len(MISSING_PATTERNS))
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(13.8, 4.9), gridspec_kw={"width_ratios": [1.45, 1.0]})
+
+    for method in methods:
+        means: list[float] = []
+        stds: list[float] = []
+        for pattern in MISSING_PATTERNS:
+            vals = [tables["PCG"].get(study, {}).get(method, {}).get(pattern, (np.nan, np.nan))[0]
+                    for _, study, _ in STUDY_SPECS]
+            vals = [float(value) for value in vals if np.isfinite(value)]
+            if len(vals) != len(STUDY_SPECS):
+                means.append(np.nan); stds.append(np.nan)
+            else:
+                arr = np.asarray(vals, dtype=float)
+                means.append(float(arr.mean())); stds.append(float(arr.std(ddof=0)))
+        means_arr, stds_arr = np.asarray(means), np.asarray(stds)
+        ax_a.plot(x, means_arr, marker="o", lw=2.0, color=colors[method], label=labels[method])
+        valid = np.isfinite(means_arr) & np.isfinite(stds_arr)
+        if np.any(valid):
+            ax_a.fill_between(x, means_arr - stds_arr, means_arr + stds_arr,
+                              where=valid, color=colors[method], alpha=0.14, linewidth=0)
+    ax_a.set_title("(a) Fixed inference input: PCG", fontsize=11)
+    ax_a.set_xticks(x, [PATTERN_LABELS[p] for p in MISSING_PATTERNS], rotation=30, ha="right", fontsize=8)
+    ax_a.set_ylabel("C-index")
+    ax_a.set_xlabel("Training missing pattern (P/G/C)")
+    ax_a.grid(True, axis="y", ls="--", alpha=0.35)
+    ax_a.legend(frameon=False, fontsize=9, title="shaded band = cross-cohort SD", title_fontsize=8)
+
+    input_names = PAPER_INPUT_ORDER
+    x2 = np.arange(len(input_names))
+    width = 0.36
+    for offset, method in enumerate((MAIN_MODEL, "hgcn")):
+        vals: list[float] = []
+        for subset in input_names:
+            model_values = stability_model_values(tables, subset, methods)
+            value = model_values.get(method, {}).get("Mean", {}).get("curve_std", np.nan)
+            vals.append(float(value) if value is not None else np.nan)
+        ax_b.bar(x2 + (offset - 0.5) * width, vals, width=width,
+                 color=colors[method], label=labels[method])
+    ax_b.set_title("(b) Stability across training patterns", fontsize=11)
+    ax_b.set_xticks(x2, input_names)
+    ax_b.set_ylabel("Mean SD across 7 training configurations")
+    ax_b.grid(True, axis="y", ls="--", alpha=0.35)
+    ax_b.legend(frameon=False, fontsize=9)
+    fig.tight_layout()
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    png_path = figure_dir / "paper_train_missing_panels.png"
+    pdf_path = png_path.with_suffix(".pdf")
+    fig.savefig(png_path, dpi=300, facecolor="white", bbox_inches="tight")
+    fig.savefig(pdf_path, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    return png_path, pdf_path
+
+
+def write_paper_train_missing_detail(
+    tables: SubsetTables,
+    figure_dir: Path,
+) -> tuple[Path, Path]:
+    """Write cohort-resolved PCG performance and stability-delta detail plots.
+
+    The upper block keeps cohorts separate (one panel per cohort), while the
+    lower block plots the seven cohort-paired curve-SD deltas for every
+    inference input.  Stability values come from ``stability_model_values``
+    and therefore use the seven training-pattern means with population SD.
+    """
+    methods = [MAIN_MODEL, "modality_concat__resampler__mean", "hgcn"]
+    method_labels = {
+        MAIN_MODEL: "MOSAIC-Surv",
+        "modality_concat__resampler__mean": "Concat-mean",
+        "hgcn": "HGCN",
+    }
+    method_markers = {MAIN_MODEL: "o", "modality_concat__resampler__mean": "s", "hgcn": "^"}
+    method_linestyles = {MAIN_MODEL: "-", "modality_concat__resampler__mean": "-.", "hgcn": "--"}
+
+    # A single y range is computed from all seven PCG cohort panels so their
+    # heights remain directly comparable. Missing values stay NaN and break
+    # the plotted line rather than being replaced or interpolated.
+    pcg_values = [
+        float(stats[0])
+        for _, study, _ in STUDY_SPECS
+        for method in methods
+        for pattern in MISSING_PATTERNS
+        for stats in [tables.get("PCG", {}).get(study, {}).get(method, {}).get(pattern)]
+        if stats is not None and np.isfinite(stats[0])
+    ]
+    if pcg_values:
+        data_min, data_max = min(pcg_values), max(pcg_values)
+        padding = max(0.01, 0.05 * (data_max - data_min))
+        y_min = math.floor((data_min - padding) / 0.02) * 0.02
+        y_max = math.ceil((data_max + padding) / 0.02) * 0.02
+        if y_max <= y_min:
+            y_max = y_min + 0.04
+    else:
+        y_min, y_max = 0.40, 0.80
+
+    fig = plt.figure(figsize=(14.0, 8.0), facecolor="white")
+    outer = fig.add_gridspec(
+        2,
+        1,
+        height_ratios=(1.5, 1.0),
+        left=0.055,
+        right=0.985,
+        top=0.965,
+        bottom=0.13,
+        hspace=0.22,
+    )
+    top_grid = outer[0].subgridspec(2, 4, wspace=0.28, hspace=0.42)
+    x = np.arange(len(MISSING_PATTERNS), dtype=float)
+    pattern_labels = [PATTERN_LABELS[pattern] for pattern in MISSING_PATTERNS]
+
+    for panel_index, (cohort_label, study, cohort_color) in enumerate(STUDY_SPECS):
+        ax = fig.add_subplot(top_grid[panel_index // 4, panel_index % 4])
+        for method in methods:
+            values = np.full(len(MISSING_PATTERNS), np.nan, dtype=float)
+            pattern_map = tables.get("PCG", {}).get(study, {}).get(method, {})
+            for pattern_index, pattern in enumerate(MISSING_PATTERNS):
+                stats = pattern_map.get(pattern)
+                if stats is not None and np.isfinite(stats[0]):
+                    values[pattern_index] = float(stats[0])
+            ax.plot(
+                x,
+                values,
+                color=RADAR_MODEL_COLORS[method],
+                marker=method_markers[method],
+                linestyle=method_linestyles[method],
+                linewidth=1.55,
+                markersize=4.2,
+                markerfacecolor=RADAR_MODEL_COLORS[method],
+                markeredgecolor="white",
+                markeredgewidth=0.45,
+                label=method_labels[method],
+                zorder=3,
+            )
+        ax.set_title(f"(a{panel_index + 1}) {cohort_label}", fontsize=9.5, pad=4)
+        ax.set_xlim(-0.25, len(MISSING_PATTERNS) - 0.75)
+        ax.set_ylim(y_min, y_max)
+        ax.set_xticks(x)
+        ax.set_xticklabels(pattern_labels, fontsize=6.8)
+        ax.yaxis.set_major_locator(MultipleLocator(0.05))
+        ax.yaxis.set_major_formatter("{x:.2f}")
+        ax.tick_params(axis="y", labelsize=7.2, length=2.5, width=0.7, pad=2)
+        ax.tick_params(axis="x", labelsize=6.8, length=2.5, width=0.7, pad=1.5)
+        ax.grid(True, axis="both", linestyle="--", linewidth=0.45, color="0.84", zorder=0)
+        ax.set_axisbelow(True)
+        if panel_index % 4 == 0:
+            ax.set_ylabel("C-index", fontsize=8.5, labelpad=3)
+        for spine in ax.spines.values():
+            spine.set_linewidth(0.65)
+            spine.set_color("0.30")
+
+    legend_ax = fig.add_subplot(top_grid[1, 3])
+    legend_ax.axis("off")
+    method_handles = [
+        Line2D(
+            [0],
+            [0],
+            color=RADAR_MODEL_COLORS[method],
+            marker=method_markers[method],
+            linestyle=method_linestyles[method],
+            linewidth=1.55,
+            markersize=4.8,
+            label=method_labels[method],
+        )
+        for method in methods
+    ]
+    legend_ax.legend(
+        handles=method_handles,
+        loc="upper left",
+        bbox_to_anchor=(0.02, 0.98),
+        frameon=False,
+        fontsize=8.2,
+        handlelength=2.1,
+        borderaxespad=0.0,
+        labelspacing=0.7,
+    )
+    legend_ax.text(
+        0.02,
+        0.28,
+        "Fixed inference input: PCG\nTraining missing rates: P/G/C (%)",
+        transform=legend_ax.transAxes,
+        fontsize=8.0,
+        color="0.25",
+        va="top",
+        linespacing=1.35,
+    )
+
+    # Each group contains the paired cohort deltas.  A point is only drawn
+    # when both methods have complete seven-pattern curves for that cohort.
+    ax_delta = fig.add_subplot(outer[1])
+    offsets = np.linspace(-0.24, 0.24, len(STUDY_SPECS))
+    cohort_markers = ["o", "s", "^", "D", "v", "P", "X"]
+    all_deltas: list[float] = []
+    for input_index, subset in enumerate(PAPER_INPUT_ORDER):
+        model_values = stability_model_values(tables, subset, methods)
+        subset_values: list[float] = []
+        for cohort_index, (cohort_label, _study, cohort_color) in enumerate(STUDY_SPECS):
+            mosaic_sd = model_values.get(MAIN_MODEL, {}).get(cohort_label, {}).get("curve_std")
+            hgcn_sd = model_values.get("hgcn", {}).get(cohort_label, {}).get("curve_std")
+            if mosaic_sd is None or hgcn_sd is None:
+                continue
+            delta = float(hgcn_sd - mosaic_sd)
+            subset_values.append(delta)
+            all_deltas.append(delta)
+            ax_delta.scatter(
+                input_index + offsets[cohort_index],
+                delta,
+                s=38,
+                color=cohort_color,
+                marker=cohort_markers[cohort_index],
+                edgecolor="white",
+                linewidth=0.45,
+                zorder=4,
+            )
+        # The mean diamond is deliberately omitted unless all seven paired
+        # cohort values exist; individual available points remain visible.
+        if len(subset_values) == len(STUDY_SPECS):
+            mean_delta = float(np.mean(subset_values))
+            ax_delta.scatter(
+                input_index,
+                mean_delta,
+                s=68,
+                marker="D",
+                color="black",
+                edgecolor="white",
+                linewidth=0.6,
+                zorder=6,
+            )
+    if all_deltas:
+        delta_min, delta_max = min(min(all_deltas), 0.0), max(max(all_deltas), 0.0)
+        delta_padding = max(0.001, 0.10 * (delta_max - delta_min))
+        ax_delta.set_ylim(delta_min - delta_padding, delta_max + delta_padding)
+    ax_delta.axhline(0.0, color="black", linewidth=0.85, linestyle="-", zorder=2)
+    ax_delta.set_xlim(-0.55, len(PAPER_INPUT_ORDER) - 0.45)
+    ax_delta.set_xticks(np.arange(len(PAPER_INPUT_ORDER)))
+    ax_delta.set_xticklabels(PAPER_INPUT_ORDER, fontsize=8.5)
+    ax_delta.set_xlabel("Inference input", fontsize=9.5, labelpad=4)
+    ax_delta.set_ylabel("Δ curve SD (C-index)", fontsize=9.5, labelpad=4)
+    ax_delta.set_title("(b) Stability across training missing configurations", fontsize=10.5, pad=7)
+    ax_delta.text(
+        0.995,
+        0.97,
+        "positive Δ: MOSAIC-Surv more stable\nΔ = SD(HGCN) − SD(MOSAIC-Surv)",
+        transform=ax_delta.transAxes,
+        ha="right",
+        va="top",
+        fontsize=8.0,
+        color="0.25",
+    )
+    ax_delta.grid(True, axis="y", linestyle="--", linewidth=0.5, color="0.84", zorder=0)
+    ax_delta.grid(False, axis="x")
+    ax_delta.set_axisbelow(True)
+    cohort_handles = [
+        Line2D(
+            [0],
+            [0],
+            color=cohort_color,
+            marker=cohort_markers[index],
+            linestyle="None",
+            markersize=5.5,
+            label=cohort_label,
+        )
+        for index, (cohort_label, _study, cohort_color) in enumerate(STUDY_SPECS)
+    ]
+    cohort_handles.append(Line2D(
+        [0], [0], color="black", marker="D", linestyle="None", markersize=6,
+        label="Mean (7 cohorts)",
+    ))
+    ax_delta.legend(
+        handles=cohort_handles,
+        ncol=len(cohort_handles),
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.17),
+        frameon=False,
+        fontsize=8.0,
+        columnspacing=1.0,
+        handletextpad=0.3,
+        borderaxespad=0.0,
+    )
+    for spine in ax_delta.spines.values():
+        spine.set_linewidth(0.7)
+        spine.set_color("0.30")
+
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    png_path = figure_dir / "paper_train_missing_detail.png"
+    pdf_path = png_path.with_suffix(".pdf")
+    fig.savefig(png_path, dpi=300, facecolor="white", bbox_inches="tight")
+    fig.savefig(pdf_path, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    print(f"[WRITE] {png_path}")
+    print(f"[WRITE] {pdf_path}")
+    return png_path, pdf_path
+
+
+def write_stability_complete(
+    tables: SubsetTables,
+    model_names: list[str],
+    figure_dir: Path,
+) -> tuple[Path, Path]:
+    """Write the complete 28x8 HGCN-minus-MOSAIC stability heatmap."""
+    dataset_labels = [label for label, _, _ in STUDY_SPECS] + ["Mean"]
+    blocks = [stability_delta_matrix(tables, subset, model_names, dataset_labels) for subset in PAPER_INPUT_ORDER]
+    matrix = np.vstack(blocks)
+    finite = matrix[np.isfinite(matrix)]
+    scale = float(np.max(np.abs(finite))) if finite.size else 1.0
+    scale = max(scale, 1e-8)
+    fig, ax = plt.subplots(figsize=(8.5, 7.0))
+    image = ax.imshow(np.ma.masked_invalid(matrix), cmap="RdBu_r",
+                      norm=TwoSlopeNorm(vmin=-scale, vcenter=0.0, vmax=scale), aspect="auto")
+    ax.grid(False, which="major")
+    ax.set_xticks(np.arange(len(dataset_labels)), dataset_labels, fontsize=8)
+    ax.xaxis.tick_top(); ax.tick_params(axis="x", length=0, pad=5)
+    local_metric_labels = {
+        "curve_std": "SD (7 training configurations)",
+        "curve_range": "Range",
+        "adjacent_total_variation": "Total variation",
+        "max_adjacent_change": "Max step",
+    }
+    row_labels = []
+    for subset in PAPER_INPUT_ORDER:
+        row_labels.extend([f"{subset}  {local_metric_labels[m]}" for m in STABILITY_METRIC_NAMES])
+    ax.set_yticks(np.arange(len(row_labels)), row_labels, fontsize=7.8)
+    ax.tick_params(axis="y", length=0)
+    for r in range(matrix.shape[0]):
+        for c in range(matrix.shape[1]):
+            value = matrix[r, c]
+            text = f"{value:.4f}" if np.isfinite(value) else "-"
+            color = "white" if np.isfinite(value) and abs(value) / scale > 0.55 else "black"
+            ax.text(c, r, text, ha="center", va="center", fontsize=7.0, color=color)
+    for y in np.arange(3.5, matrix.shape[0], 4):
+        ax.axhline(y, color="white", lw=2.0)
+    ax.set_xticks(np.arange(-0.5, matrix.shape[1], 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, matrix.shape[0], 1), minor=True)
+    ax.grid(which="minor", color="white", lw=0.35)
+    ax.tick_params(which="minor", length=0)
+    for spine in ax.spines.values(): spine.set_visible(False)
+    cbar = fig.colorbar(image, ax=ax, orientation="horizontal", pad=0.08, fraction=0.05)
+    cbar.set_label("Δ = HGCN − MOSAIC-Surv (positive: HGCN more variable)", fontsize=8)
+    cbar.ax.tick_params(labelsize=7)
+    fig.tight_layout()
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    png_path = figure_dir / "stability_complete.png"
+    pdf_path = png_path.with_suffix(".pdf")
+    fig.savefig(png_path, dpi=300, facecolor="white", bbox_inches="tight")
+    fig.savefig(pdf_path, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    return png_path, pdf_path
 
 
 def main() -> None:
@@ -778,7 +1260,12 @@ def main() -> None:
         group_dir=args.group_dir,
         model_names=model_names_filter,
     )
-    model_names = ordered_models(tables)
+    model_names = (
+        discover_all_model_names(args.results_root, args.group_dir)
+        if model_names_filter is None
+        else list(model_names_filter)
+    )
+    model_names = sorted(set(model_names), key=model_sort_key)
 
     output_dir = args.output_root / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -807,6 +1294,16 @@ def main() -> None:
     print(f"[WRITE] {fig_path.relative_to(args.output_root)}")
     stability_fig_path = write_stability_figure(tables, model_names, output_dir)
     print(f"[WRITE] {stability_fig_path.relative_to(args.output_root)}")
+    radar_path = write_train_missing_rate_radar(tables, output_dir)
+    print(f"[WRITE] {radar_path.relative_to(args.output_root)}")
+    reverse_radar_path = write_train_missing_rate_radar(tables, output_dir, by_pattern=True)
+    print(f"[WRITE] {reverse_radar_path.relative_to(args.output_root)}")
+    for path in write_paper_train_missing_panels(tables, output_dir):
+        print(f"[WRITE] {path.relative_to(args.output_root)}")
+    for path in write_paper_train_missing_detail(tables, output_dir):
+        print(f"[WRITE] {path.relative_to(args.output_root)}")
+    for path in write_stability_complete(tables, model_names, output_dir):
+        print(f"[WRITE] {path.relative_to(args.output_root)}")
     print("Done.")
 
 

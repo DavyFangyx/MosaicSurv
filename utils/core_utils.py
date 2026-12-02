@@ -43,6 +43,7 @@ from models.ablation_models.model_mosaic_surv_single import MosaicSurvSingle
 from models.ablation_models.model_mosaic_surv_single_enum import MosaicSurvSingleEnum
 from models.ablation_models.model_mosaic_surv_multi import MosaicSurvMulti
 from models.ablation_models.model_mosaic_surv import MosaicSurv
+from models.ablation_models.model_mosaic_surv_event_cox import MosaicSurvEventCox
 from models.ablation_models.model_mosaic_surv_noenum import MosaicSurvNoEnum
 from models.ablation_models.model_mosaic_surv_kl import MosaicSurvKL
 from models.ablation_models.model_mosaic_surv_detached import MosaicSurvDetached
@@ -61,6 +62,7 @@ from utils.survival_metrics import (
     AUC_LANDMARK_MONTHS,
     IBS_GRID_MONTHS,
     MIN_EVENTS_FOR_AUC,
+    landmark_has_cases_controls,
     breslow_survival,
     compute_ibs,
     compute_landmark_aucs,
@@ -120,6 +122,8 @@ POE_NEW_C_MODALITIES = {
     "mosaic_surv_detached",
     "mosaic_surv_nojeffreys",
     "mosaic_surv_nodropout",
+    "mosaic_surv_bs32",
+    "mosaic_surv_event_cox",
 }
 POE_MULTI_PATTERN_MODALITIES = {
     "survtri_poe_vae_b_multi",
@@ -132,13 +136,21 @@ POE_MULTI_PATTERN_MODALITIES = {
     "mosaic_surv_detached",
     "mosaic_surv_nojeffreys",
     "mosaic_surv_nodropout",
+    "mosaic_surv_bs32",
+    "mosaic_surv_event_cox",
 }
 POE_PGC_SELECTION_MODALITIES = {
     "mosaic_surv",
+    "mosaic_surv_single_enum",
+    "mosaic_surv_multi",
+    "mosaic_surv_twostage",
+    "mosaic_surv_frozen",
     "mosaic_surv_kl",
     "mosaic_surv_detached",
     "mosaic_surv_nojeffreys",
     "mosaic_surv_nodropout",
+    "mosaic_surv_bs32",
+    "mosaic_surv_event_cox",
 }
 POE_MODALITIES = {
     "survtri_poe_vae",
@@ -193,34 +205,77 @@ def _safe_cindex(event_times, censorships, risks):
         return float("nan")
 
 
+def _use_complete_validation(args):
+    """Use complete inputs only for explicitly isolated Table3 full-val runs."""
+    run_name = str(getattr(args, "run_name", ""))
+    first_component = run_name.replace("\\", "/").split("/", 1)[0]
+    return (
+        getattr(args, "missing_mode", "model_gen") == "unified_mask_csv"
+        and getattr(args, "exp_group", "default") == "Table3_MissingRate"
+        and first_component == "fullval"
+    )
+
+
+def _use_masked_validation(args):
+    """Use masked all-validation selection for the isolated Table3 protocol."""
+    run_name = str(getattr(args, "run_name", ""))
+    first_component = run_name.replace("\\", "/").split("/", 1)[0]
+    return (
+        getattr(args, "missing_mode", "model_gen") == "unified_mask_csv"
+        and getattr(args, "exp_group", "default") == "Table3_MissingRate"
+        and first_component == "maskedval"
+    )
+
+
 @torch.no_grad()
-def _evaluate_pattern_cindices(args, model, loader):
+def _evaluate_pattern_cindices(args, model, loader, complete_inputs=False):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     was_training = model.training
     model.eval()
     collected = {s: {"risk": [], "event": [], "censor": []} for s in PATTERNS}
     for data in loader:
         data_WSI, mask, _, event_time, censor, data_omics, _, data_clinic, avail = _unpack_survtri_poe_vae_batch(device, data)
-        avail = _build_survtri_poe_vae_avail(args, model, avail)
+        raw_avail = avail
+        if complete_inputs:
+            raw_avail = {
+                name: torch.ones_like(raw_avail[name], dtype=torch.bool)
+                for name in ("wsi", "gene", "clinic")
+            }
+        avail = _build_survtri_poe_vae_avail(args, model, raw_avail)
+        observed_avail = (
+            avail
+            if complete_inputs
+            else _build_survtri_poe_vae_observed(args, raw_avail)
+        )
         model(
             x_path=data_WSI,
             x_omic=data_omics,
             x_clinic=data_clinic,
             wsi_mask=mask,
             avail=avail,
+            avail_observed=observed_avail,
         )
         cached = model.get_cached_outputs()
         mu_list = cached["mu_list"]
         logvar_list = cached["logvar_list"]
         event_np = _tensor_to_numpy_safe(event_time.reshape(-1), dtype=np.float64)
         censor_np = _tensor_to_numpy_safe(censor.reshape(-1), dtype=np.float64)
+        observed_mask = cached["observed_mask"]
         for s in PATTERNS:
             pm = pattern_to_mask(s, device=device).unsqueeze(0).expand(event_time.shape[0], -1)
-            mu_s, _, _ = model.poe(mus=mu_list, logvars=logvar_list, available_mask=pm)
+            sel = (observed_mask >= pm).all(dim=1)
+            if not bool(sel.any()):
+                continue
+            mu_s, _, _ = model.poe(
+                mus=[mu[sel] for mu in mu_list],
+                logvars=[lv[sel] for lv in logvar_list],
+                available_mask=pm[sel],
+            )
             risk_s = model.pattern_head(mu_s, pattern_id=s)
             collected[s]["risk"].append(_tensor_to_numpy_safe(risk_s.reshape(-1), dtype=np.float64))
-            collected[s]["event"].append(event_np)
-            collected[s]["censor"].append(censor_np)
+            sel_np = sel.detach().cpu().numpy()
+            collected[s]["event"].append(event_np[sel_np])
+            collected[s]["censor"].append(censor_np[sel_np])
     metrics = {}
     values = []
     for s in PATTERNS:
@@ -510,6 +565,8 @@ def _build_survival_dataset_factory(args):
             "mosaic_surv_detached",
             "mosaic_surv_nojeffreys",
             "mosaic_surv_nodropout",
+            "mosaic_surv_bs32",
+            "mosaic_surv_event_cox",
         ) else False,
         is_survpc=True if args.modality == "survpc" else False,
         is_survpc_f=True if args.modality == "survpc_f" else False,
@@ -704,6 +761,14 @@ def _build_survtri_poe_vae_avail(args, model, raw_avail):
     final_mask = final_mask & selected_mask.unsqueeze(0)
 
     return {name: final_mask[:, idx] for idx, name in enumerate(modality_names)}
+
+
+def _build_survtri_poe_vae_observed(args, raw_avail):
+    """Return actual observed availability, separate from inference dropout."""
+    modality_names = ("wsi", "gene", "clinic")
+    if getattr(args, "missing_mode", "model_gen") != "unified_mask_csv":
+        return {name: torch.ones_like(raw_avail[name], dtype=torch.bool) for name in modality_names}
+    return {name: raw_avail[name].to(dtype=torch.bool) for name in modality_names}
 
 
 
@@ -1208,6 +1273,8 @@ def _init_model(args, current_fold=None):
         "mosaic_surv_detached",
         "mosaic_surv_nojeffreys",
         "mosaic_surv_nodropout",
+        "mosaic_surv_bs32",
+        "mosaic_surv_event_cox",
     }:
         if args.modality in POE_NEW_A_MODALITIES:
             args.poe_variant = "A"
@@ -1246,6 +1313,8 @@ def _init_model(args, current_fold=None):
             "mosaic_surv_detached": MosaicSurvDetached,
             "mosaic_surv_nojeffreys": MosaicSurv,
             "mosaic_surv_nodropout": MosaicSurv,
+            "mosaic_surv_bs32": MosaicSurv,
+            "mosaic_surv_event_cox": MosaicSurvEventCox,
         }[args.modality]
         model = model_cls(**model_dict)
 
@@ -1567,8 +1636,11 @@ def _process_data_and_forward(args, model, modality, device, data):
     if modality in POE_ALL_MODALITIES | MISSING_MODALITY_BASELINES:
         data_WSI, mask, y_disc, event_time, censor, data_omics, clinical_data_list, data_clinic, avail = \
             _unpack_survtri_poe_vae_batch(device, data)
+        observed_avail = None
         if modality in POE_ALL_MODALITIES:
-            avail = _build_survtri_poe_vae_avail(args, model, avail)
+            raw_avail = avail
+            observed_avail = _build_survtri_poe_vae_observed(args, raw_avail)
+            avail = _build_survtri_poe_vae_avail(args, model, raw_avail)
     else:
         data_WSI, mask, y_disc, event_time, censor, data_omics, clinical_data_list, data_clinic = _unpack_data(modality, device, data)
         avail = None
@@ -1664,6 +1736,7 @@ def _process_data_and_forward(args, model, modality, device, data):
             x_clinic=data_clinic.to(device),
             wsi_mask=mask,
             avail=avail,
+            avail_observed=observed_avail,
         )
 
     elif modality == "modality_concat":
@@ -1869,7 +1942,12 @@ def _train_loop_survival(args, epoch, model, modality, loader, optimizer, schedu
         elif args.bag_loss == 'cox_surv':
             h, y_disc, event_time, censor, clinical_data_list = _process_data_and_forward(args, model, modality, device, data)
             if modality in POE_ALL_MODALITIES and hasattr(model, "survival_loss_from_cached"):
-                survival_loss = model.survival_loss_from_cached(event_time, censor, loss_fn)
+                survival_loss = model.survival_loss_from_cached(
+                    event_time,
+                    censor,
+                    loss_fn,
+                    avail_real=model.get_cached_outputs().get("observed_mask"),
+                )
                 h = model.get_cached_outputs()["risk"]
             else:
                 survival_loss = loss_fn(h=h, t=event_time, c=censor)
@@ -1997,8 +2075,7 @@ def _calculate_metrics(args, loader, dataset_factory, survival_train, all_risk_s
         all_risk_by_bin_scores = np.delete(all_risk_by_bin_scores, nan_mask, axis=0)
     #<---
 
-    #---> drop negative observed times (data quirk, a few BRCA rows) from the
-    # IPCW-weighted metric path; the c-index above already used the full set
+    # Exclude negative follow-up only from metric calculations.
     keep = all_event_times >= 0.0
     if not keep.all():
         all_risk_scores = all_risk_scores[keep]
@@ -2006,12 +2083,14 @@ def _calculate_metrics(args, loader, dataset_factory, survival_train, all_risk_s
         all_event_times = all_event_times[keep]
         if all_risk_by_bin_scores is not None:
             all_risk_by_bin_scores = all_risk_by_bin_scores[keep]
-        if survival_train is not None:
-            cohort_keep = survival_train["time"] >= 0.0
-            survival_train = Surv.from_arrays(
-                event=survival_train["event"][cohort_keep],
-                time=survival_train["time"][cohort_keep],
-            )
+    if survival_train is not None:
+        cohort_keep = survival_train["time"] >= 0.0
+        # Match the FloatTensor time precision of saved predictions before
+        # sksurv checks follow-up support; leave source labels unchanged.
+        survival_train = Surv.from_arrays(
+            event=survival_train["event"][cohort_keep],
+            time=survival_train["time"][cohort_keep].astype(np.float32).astype(np.float64),
+        )
     #<---
 
     try:
@@ -2076,13 +2155,13 @@ def _calculate_metrics(args, loader, dataset_factory, survival_train, all_risk_s
             (((1.0 - all_censorships) > 0.5) & (all_event_times <= landmark)).sum()
         )
         if (
-            test_min <= landmark <= test_max
-            and n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 5)
+            n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 1)
+            and landmark_has_cases_controls(all_event_times, all_censorships, landmark)
         ):
             available_landmarks.append(landmark)
 
     iauc_list = [float('nan')] * len(AUC_LANDMARK_MONTHS)
-    iauc = 0.
+    iauc = float('nan')
     if available_landmarks:
         try:
             estimate = estimate_landmarks[:, [AUC_LANDMARK_MONTHS.index(lm) for lm in available_landmarks]]
@@ -2090,11 +2169,11 @@ def _calculate_metrics(args, loader, dataset_factory, survival_train, all_risk_s
             for landmark, value in zip(available_landmarks, aucs):
                 iauc_list[AUC_LANDMARK_MONTHS.index(landmark)] = value
             finite = [value for value in iauc_list if np.isfinite(value)]
-            iauc = float(np.mean(finite)) if finite else 0.
+            iauc = float(np.mean(finite)) if finite else float('nan')
         except Exception as exc:
             print(f'An error occured while computing iauc: {exc}')
-            iauc = 0.
-            iauc_list = [0.] * len(AUC_LANDMARK_MONTHS)
+            iauc = float('nan')
+            iauc_list = [float('nan')] * len(AUC_LANDMARK_MONTHS)
 
     return c_index, c_index_ipcw, BS, IBS, iauc, iauc_list
 
@@ -2165,16 +2244,27 @@ def _summary(args, dataset_factory, model, modality, loader, loss_fn, survival_t
                     event_time, censor, risk, clinical_data_list
                 )
                 all_logits.append(_tensor_to_numpy_safe(h, dtype=np.float64))
-                all_slide_ids.append(slide_ids.iloc[count])
-                count += 1
+                batch_size_here = event_time.shape[0]
+                all_slide_ids.extend(slide_ids.iloc[count:count + batch_size_here].tolist())
+                count += batch_size_here
                 continue
 
             if modality in POE_ALL_MODALITIES | MISSING_MODALITY_BASELINES:
                 data_WSI, mask, y_disc, event_time, censor, data_omics, clinical_data_list, data_clinic, avail = \
                     _unpack_survtri_poe_vae_batch(device, data)
-                avail = _maybe_apply_eval_subset(args, avail)
+                raw_avail = avail
+                if getattr(args, "_eval_subset", None):
+                    # Requested subset evaluation is an independent complete-case
+                    # inference setting, not the training missingness mask.
+                    avail = {name: torch.ones_like(value, dtype=torch.bool) for name, value in raw_avail.items()}
+                    observed_avail = {name: torch.ones_like(value, dtype=torch.bool) for name, value in raw_avail.items()}
+                    avail = _maybe_apply_eval_subset(args, avail)
+                else:
+                    observed_avail = _build_survtri_poe_vae_observed(args, raw_avail)
                 if modality in POE_ALL_MODALITIES:
                     avail = _build_survtri_poe_vae_avail(args, model, avail)
+                else:
+                    observed_avail = None
             else:
                 data_WSI, mask, y_disc, event_time, censor, data_omics, clinical_data_list, data_clinic = _unpack_data(modality, device, data)
                 avail = None
@@ -2269,6 +2359,7 @@ def _summary(args, dataset_factory, model, modality, loader, loss_fn, survival_t
                     x_clinic=data_clinic.to(device),
                     wsi_mask=mask,
                     avail=avail,
+                    avail_observed=observed_avail,
                 )
 
             elif modality == "modality_concat":
@@ -2334,8 +2425,9 @@ def _summary(args, dataset_factory, model, modality, loader, loss_fn, survival_t
                 total_loss += loss_value * event_time.shape[0]
             else:
                 total_loss += loss_value
-            all_slide_ids.append(slide_ids.values[count])
-            count += 1
+            batch_size_here = event_time.shape[0]
+            all_slide_ids.extend(slide_ids.values[count:count + batch_size_here].tolist())
+            count += batch_size_here
 
     total_loss /= len(loader.dataset)
     all_risk_scores = np.concatenate(all_risk_scores, axis=0)
@@ -2351,9 +2443,12 @@ def _summary(args, dataset_factory, model, modality, loader, loss_fn, survival_t
     if meta_df is not None and "case_id" in meta_df.columns and "slide_id" in meta_df.columns:
         slide_to_case = dict(zip(meta_df["slide_id"].astype(str), meta_df["case_id"].astype(str)))
 
+    if len(all_clinical_data) < len(all_slide_ids):
+        # batch>1：clinical 为批级列表，展平为逐患者（batch=1 不受影响）
+        all_clinical_data = [entry for batch_entries in all_clinical_data for entry in batch_entries]
     patient_results = {}
     for i in range(len(all_slide_ids)):
-        slide_id = str(slide_ids.values[i])
+        slide_id = str(all_slide_ids[i])
         case_id = slide_to_case.get(slide_id, slide_id[:12])
         patient_results[case_id] = {}
         patient_results[case_id]["time"] = all_event_times[i]
@@ -2419,13 +2514,16 @@ def _train_loop_stage1_poe(args, epoch, model, loader, optimizer, scheduler):
     for batch_idx, data in enumerate(loader):
         optimizer.zero_grad()
         data_WSI, mask, _, _, _, data_omics, _, data_clinic, avail = _unpack_survtri_poe_vae_batch(device, data)
-        avail = _build_survtri_poe_vae_avail(args, model, avail)
+        raw_avail = avail
+        observed_avail = _build_survtri_poe_vae_observed(args, raw_avail)
+        avail = _build_survtri_poe_vae_avail(args, model, raw_avail)
         model(
             x_path=data_WSI,
             x_omic=data_omics,
             x_clinic=data_clinic,
             wsi_mask=mask,
             avail=avail,
+            avail_observed=observed_avail,
         )
         vae_loss = model.get_vae_loss(beta=beta)
         vae_loss.backward()
@@ -2473,13 +2571,16 @@ def _val_loop_stage1_poe(args, epoch, model, loader):
     with torch.no_grad():
         for data in loader:
             data_WSI, mask, _, _, _, data_omics, _, data_clinic, avail = _unpack_survtri_poe_vae_batch(device, data)
-            avail = _build_survtri_poe_vae_avail(args, model, avail)
+            raw_avail = avail
+            observed_avail = _build_survtri_poe_vae_observed(args, raw_avail)
+            avail = _build_survtri_poe_vae_avail(args, model, raw_avail)
             model(
                 x_path=data_WSI,
                 x_omic=data_omics,
                 x_clinic=data_clinic,
                 wsi_mask=mask,
                 avail=avail,
+                avail_observed=observed_avail,
             )
             total_loss += model.get_vae_loss(beta=beta).item()
 
@@ -2675,21 +2776,43 @@ def _step(cur, args, loss_fn, model, optimizer, scheduler, train_loader, val_loa
         selection_metric = val_cindex
         pattern_metrics = {}
         if args.modality in POE_MULTI_PATTERN_MODALITIES:
-            pattern_metrics = _evaluate_pattern_cindices(args, model, val_loader)
+            masked_validation = _use_masked_validation(args)
+            complete_inputs = (
+                _use_complete_validation(args)
+                and args.modality in POE_PGC_SELECTION_MODALITIES
+            )
+            pattern_metrics = _evaluate_pattern_cindices(
+                args,
+                model,
+                val_loader,
+                complete_inputs=complete_inputs,
+            )
             epoch_metrics.update(pattern_metrics)
-            if args.modality in POE_PGC_SELECTION_MODALITIES:
+            if masked_validation:
+                # Table3 masked-val selects the all-validation masked prediction
+                # returned by _summary; pattern values remain diagnostics only.
+                print(
+                    "Val masked all-val overall cindex:",
+                    val_cindex,
+                    ", diagnostic cindex_weighted:",
+                    pattern_metrics.get("val/cindex_weighted"),
+                    ", diagnostic cindex_PGC:",
+                    pattern_metrics.get("val/cindex_PGC"),
+                )
+            elif args.modality in POE_PGC_SELECTION_MODALITIES:
                 # Table1 / Optuna C-film report complete-modality PGC, not the 7-pattern mean.
                 selection_metric = pattern_metrics.get("val/cindex_PGC", val_cindex)
             else:
                 selection_metric = pattern_metrics.get("val/cindex_weighted", float("nan"))
-            print(
-                "Val cindex_weighted:",
-                pattern_metrics.get("val/cindex_weighted"),
-                ", val_cindex_PGC:",
-                pattern_metrics.get("val/cindex_PGC"),
-                ", selection:",
-                selection_metric,
-            )
+            if not masked_validation:
+                print(
+                    "Val cindex_weighted:",
+                    pattern_metrics.get("val/cindex_weighted"),
+                    ", val_cindex_PGC:",
+                    pattern_metrics.get("val/cindex_PGC"),
+                    ", selection:",
+                    selection_metric,
+                )
         _wandb_log(args, epoch_metrics)
         trial = getattr(args, "optuna_trial", None)
         if trial is not None:

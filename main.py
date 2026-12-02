@@ -191,6 +191,8 @@ if __name__ == "__main__":
             "mosaic_surv_detached",
             "mosaic_surv_nojeffreys",
             "mosaic_surv_nodropout",
+            "mosaic_surv_bs32",
+            "mosaic_surv_event_cox",
         ) else False,
         is_survpc = True if args.modality == "survpc" else False,
         is_survpc_f = True if args.modality == "survpc_f" else False,

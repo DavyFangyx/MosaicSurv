@@ -7,8 +7,8 @@ from pathlib import Path
 
 DEFAULT_STUDY = "tcga_coad"
 DEFAULT_WSI_EXPERIMENT = "uni_v1"
-DEFAULT_CLINIC_EXPERIMENT = "L4"
-DEFAULT_GENE_EXPERIMENT = "scFoundation_embedding_gene_raw"
+DEFAULT_CLINIC_EXPERIMENT = "L0"
+DEFAULT_GENE_EXPERIMENT = "scFoundation_embedding_cell_norm"
 
 # 患者 ID 统一模式：TCGA 条码（TCGA-XX-XXXX）或 CPTAC 队列编号（如 01BR001 / 20CO012）。
 PATIENT_ID_RE = re.compile(
@@ -77,22 +77,22 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_brca",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/TCGA-BRCA",
-            gene_root="/data/lizhe/Medteam_projects/TCGA-BRCA/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/TCGA-BRCA/WSI",
+            raw_root="/data1/MedAI/TCGA/TCGA-BRCA",
+            gene_root="/data1/MedAI/TCGA/TCGA-BRCA/Bulk_RNA",
+            wsi_root="/data1/MedAI/TCGA/TCGA-BRCA/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Bulk_RNA_case/clinical.cart.2026-06-29.json",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/WSI_case/clinical.cart.2026-06-29.json",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Mutation_case/clinical.cart.2026-06-29.json",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Mythylation_case/clinical.cart.2026-06-29.json",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/RPPA_case/clinical.cart.2026-06-29.json",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Bulk_RNA_case/clinical.cart.2026-06-29.json",
+                "/data1/MedAI/TCGA/TCGA-BRCA/WSI_case/clinical.cart.2026-06-29.json",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Mutation_case/clinical.cart.2026-06-29.json",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Mythylation_case/clinical.cart.2026-06-29.json",
+                "/data1/MedAI/TCGA/TCGA-BRCA/RPPA_case/clinical.cart.2026-06-29.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Bulk_RNA_case",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/WSI_case",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Mutation_case",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/Mythylation_case",
-                "/data/lizhe/Medteam_projects/TCGA-BRCA/RPPA_case",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Bulk_RNA_case",
+                "/data1/MedAI/TCGA/TCGA-BRCA/WSI_case",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Mutation_case",
+                "/data1/MedAI/TCGA/TCGA-BRCA/Mythylation_case",
+                "/data1/MedAI/TCGA/TCGA-BRCA/RPPA_case",
             ),
             notes=(
                 "BRCA uses *_case directories instead of *_cases.",
@@ -112,15 +112,15 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_coad",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/TCGA-COAD",
-            gene_root="/data/lizhe/Medteam_projects/TCGA-COAD/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/TCGA-COAD/WSI",
+            raw_root="/data1/MedAI/TCGA/TCGA-COAD",
+            gene_root="/data1/MedAI/TCGA/TCGA-COAD/Bulk_RNA",
+            wsi_root="/data1/MedAI/TCGA/TCGA-COAD/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/TCGA-COAD/Bulk_RNA_cases/clinical.cart.2026-06-18.json",
+                "/data1/MedAI/TCGA/TCGA-COAD/Bulk_RNA_cases/clinical.cart.2026-06-18.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/TCGA-COAD/Bulk_RNA_cases",
-                "/data/lizhe/Medteam_projects/TCGA-COAD/WSI_cases",
+                "/data1/MedAI/TCGA/TCGA-COAD/Bulk_RNA_cases",
+                "/data1/MedAI/TCGA/TCGA-COAD/WSI_cases",
             ),
             notes=(
                 "COAD stores the observed clinical JSON under Bulk_RNA_cases.",
@@ -226,18 +226,18 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_lihc",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/TCGA_LIHC",
-            gene_root="/data/lizhe/Medteam_projects/TCGA_LIHC/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/TCGA_LIHC/WSI",
+            raw_root="/data1/MedAI/TCGA/TCGA_LIHC",
+            gene_root="/data1/MedAI/TCGA/TCGA_LIHC/Bulk_RNA",
+            wsi_root="/data1/MedAI/TCGA/TCGA_LIHC/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/TCGA_LIHC/clinical/clinical.cart.2026-06-01.json",
-                "/data/lizhe/Medteam_projects/TCGA_LIHC/clinical.cart.2026-03-26.json",
+                "/data1/MedAI/TCGA/TCGA_LIHC/clinical/clinical.cart.2026-06-01.json",
+                "/data1/MedAI/TCGA/TCGA_LIHC/clinical.cart.2026-03-26.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/TCGA_LIHC/clinical",
-                "/data/lizhe/Medteam_projects/TCGA_LIHC",
+                "/data1/MedAI/TCGA/TCGA_LIHC/clinical",
+                "/data1/MedAI/TCGA/TCGA_LIHC",
             ),
-            rna_manifest="/data/lizhe/Medteam_projects/TCGA_LIHC/gdc_manifest.2026-06-10.160348_rna.txt",
+            rna_manifest="/data1/MedAI/TCGA/TCGA_LIHC/gdc_manifest.2026-06-10.160348_rna.txt",
             notes=(
                 "LIHC keeps clinic files in both clinical/ and the dataset root.",
                 "Local RNA file-to-case metadata is incomplete; GDC API lookup may be needed.",
@@ -256,17 +256,17 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_luad",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/Lung",
-            gene_root="/data/lizhe/Medteam_projects/Lung/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/Lung/WSI",
+            raw_root="/data1/MedAI/Lung",
+            gene_root="/data1/MedAI/Lung/Bulk_RNA",
+            wsi_root="/data1/MedAI/Lung/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/Lung/clinical/clinical.cart.2026-06-01.json",
+                "/data1/MedAI/Lung/clinical/clinical.cart.2026-06-01.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/Lung/clinical",
+                "/data1/MedAI/Lung/clinical",
             ),
             project_filter=("TCGA-LUAD",),
-            rna_manifest="/data/lizhe/Medteam_projects/Lung/gdc_manifest.2026-06-10.161746_rna.txt",
+            rna_manifest="/data1/MedAI/Lung/gdc_manifest.2026-06-10.161746_rna.txt",
             notes=(
                 "Lung datasets share the same raw root and are split by project.project_id.",
                 "Shared WSI source TCGA-LUNG is filtered by TCGA-LUAD_patients.csv.",
@@ -286,17 +286,17 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_lusc",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/Lung",
-            gene_root="/data/lizhe/Medteam_projects/Lung/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/Lung/WSI",
+            raw_root="/data1/MedAI/Lung",
+            gene_root="/data1/MedAI/Lung/Bulk_RNA",
+            wsi_root="/data1/MedAI/Lung/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/Lung/clinical/clinical.cart.2026-06-01.json",
+                "/data1/MedAI/Lung/clinical/clinical.cart.2026-06-01.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/Lung/clinical",
+                "/data1/MedAI/Lung/clinical",
             ),
             project_filter=("TCGA-LUSC",),
-            rna_manifest="/data/lizhe/Medteam_projects/Lung/gdc_manifest.2026-06-10.161746_rna.txt",
+            rna_manifest="/data1/MedAI/Lung/gdc_manifest.2026-06-10.161746_rna.txt",
             notes=(
                 "Lung datasets share the same raw root and are split by project.project_id.",
                 "Shared WSI source TCGA-LUNG is filtered by TCGA-LUSC_patients.csv.",
@@ -391,6 +391,9 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
                 "/data/lizhe/Medteam_projects/TCGA-PRAD/Bulk_RNA_cases",
                 "/data/lizhe/Medteam_projects/TCGA-PRAD/WSI_cases",
             ),
+            notes=(
+                "源数据位置未找到：/data/lizhe 与 /data1/MedAI 均无 TCGA-PRAD 目录。",
+            ),
         ),
     ),
     "tcga_read": DatasetConfig(
@@ -405,16 +408,16 @@ DATASET_CONFIGS: dict[str, DatasetConfig] = {
         workspace_root="SurvPGC_Workspace/tcga_read",
         enabled=True,
         raw=RawDatasetConfig(
-            raw_root="/data/lizhe/Medteam_projects/TCGA-READ",
-            gene_root="/data/lizhe/Medteam_projects/TCGA-READ/Bulk_RNA",
-            wsi_root="/data/lizhe/Medteam_projects/TCGA-READ/WSI",
+            raw_root="/data1/MedAI/TCGA/TCGA-READ",
+            gene_root="/data1/MedAI/TCGA/TCGA-READ/Bulk_RNA",
+            wsi_root="/data1/MedAI/TCGA/TCGA-READ/WSI",
             clinical_jsons=(
-                "/data/lizhe/Medteam_projects/TCGA-READ/Bulk_RNA_cases/clinical.cart.2026-06-21.json",
-                "/data/lizhe/Medteam_projects/TCGA-READ/WSI_cases/clinical.cart.2026-06-21.json",
+                "/data1/MedAI/TCGA/TCGA-READ/Bulk_RNA_cases/clinical.cart.2026-06-21.json",
+                "/data1/MedAI/TCGA/TCGA-READ/WSI_cases/clinical.cart.2026-06-21.json",
             ),
             case_dirs=(
-                "/data/lizhe/Medteam_projects/TCGA-READ/Bulk_RNA_cases",
-                "/data/lizhe/Medteam_projects/TCGA-READ/WSI_cases",
+                "/data1/MedAI/TCGA/TCGA-READ/Bulk_RNA_cases",
+                "/data1/MedAI/TCGA/TCGA-READ/WSI_cases",
             ),
         ),
     ),

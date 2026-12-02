@@ -23,7 +23,7 @@ Availability guards (sksurv requires evaluation times within the test
 follow-up; degenerate folds are dropped instead of fabricating values):
   - IBS grid [1..60]: fold needs test_min <= 1 and test_max >= 60
   - AUC@24 / AUC@60: fold needs test_min <= landmark <= test_max and at
-    least MIN_EVENTS_FOR_AUC[landmark] events by the landmark
+    least one event by the landmark and one patient followed beyond it
 """
 
 from __future__ import annotations
@@ -31,13 +31,24 @@ from __future__ import annotations
 import numpy as np
 from sksurv.metrics import cumulative_dynamic_auc, integrated_brier_score
 from sksurv.util import Surv
+from sksurv.nonparametric import CensoringDistributionEstimator
 
 IBS_GRID_MONTHS = np.arange(1, 61, dtype=np.float64)  # [1..60], monthly
 AUC_LANDMARK_MONTHS = [24.0, 60.0]
 
-# Folds with fewer events by the landmark produce degenerate IPCW AUCs
-# (0.5-by-construction, e.g. READ folds at 60mo with 5 events).
-MIN_EVENTS_FOR_AUC = {24.0: 5, 60.0: 6}
+# At least one case and one control are required for a landmark AUC.
+MIN_EVENTS_FOR_AUC = {24.0: 1, 60.0: 1}
+
+
+def landmark_has_cases_controls(times, censorships, landmark):
+    times = np.asarray(times, dtype=np.float64)
+    censorships = np.asarray(censorships, dtype=np.float64)
+    return bool(
+        len(times) and np.isfinite(times).all() and np.isfinite(censorships).all()
+        and times.min() <= landmark < times.max()
+        and np.any((censorships < 1.0) & (times <= landmark))
+        and np.any(times > landmark)
+    )
 
 
 def survival_columns_from_logits(logits: np.ndarray) -> np.ndarray:
@@ -116,7 +127,19 @@ def compute_landmark_aucs(
     landmark_times: list[float] = AUC_LANDMARK_MONTHS,
 ) -> list[float]:
     """Cumulative/dynamic AUC at each landmark time (estimate = risk, higher = worse)."""
+    event_name, time_name = test_surv.dtype.names
+    times = test_surv[time_name]
+    events = test_surv[event_name]
+    weights = CensoringDistributionEstimator().fit(cohort_surv).predict_ipcw(test_surv)
+    for landmark in landmark_times:
+        if not landmark_has_cases_controls(times, 1 - events.astype(int), landmark):
+            raise ValueError(f"AUC unavailable at {landmark}: missing case, control or follow-up support")
+        cases = events & (times <= landmark)
+        if not np.isfinite(weights[cases]).all() or not (weights[cases] > 0).all():
+            raise ValueError(f"AUC unavailable at {landmark}: invalid case IPCW")
     auc_list, _ = cumulative_dynamic_auc(
         cohort_surv, test_surv, estimate_landmarks, landmark_times
     )
+    if not np.isfinite(auc_list).all():
+        raise ValueError("AUC calculation returned a non-finite value")
     return [float(value) for value in auc_list]

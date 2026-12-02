@@ -53,6 +53,24 @@ def get_rna_case_supplement_path(study: str) -> Path:
     return PROJ_ROOT / "dataset_deployment" / "supplement_files" / f"{study}_rna_file_case_mapping.csv"
 
 
+def get_rna_file_pins_path(study: str) -> Path:
+    return PROJ_ROOT / "dataset_deployment" / "mappings" / f"{study}_rna_file_pins.csv"
+
+
+def load_rna_file_pins(study: str) -> dict[str, str]:
+    path = get_rna_file_pins_path(study)
+    if not path.exists():
+        return {}
+    df = pd.read_csv(path, dtype=str)
+    if "case_id" not in df.columns or "file_name" not in df.columns:
+        return {}
+    return {
+        str(row["case_id"]).strip(): str(row["file_name"]).strip()
+        for _, row in df.iterrows()
+        if str(row.get("case_id", "")).strip() and str(row.get("file_name", "")).strip()
+    }
+
+
 def resolve_studies(study: str | None, run_all: bool) -> list[str]:
     if study and run_all:
         raise ValueError("Use either --study or --all, not both.")
@@ -201,7 +219,23 @@ def load_supplement_file_case_mapping(study: str) -> dict[str, tuple[str, str | 
     return mapping
 
 
-def save_cached_file_case_mapping(cache_path: Path, mapping: dict[str, tuple[str, str | None]]) -> None:
+def load_cached_aliquot_map(cache_path: Path) -> dict[str, str]:
+    if not cache_path.exists():
+        return {}
+    df = pd.read_csv(cache_path)
+    if "aliquot" not in df.columns:
+        return {}
+    return {
+        str(row["file_name"]).strip(): str(row["aliquot"]).strip()
+        for _, row in df.iterrows()
+        if str(row.get("file_name", "")).strip() and str(row.get("aliquot", "")).strip()
+    }
+
+
+def save_cached_file_case_mapping(
+    cache_path: Path, mapping: dict[str, tuple[str, str | None]], aliquots: dict[str, str] | None = None
+) -> None:
+    aliquots = aliquots or {}
     rows = []
     for file_name, (patient_id, case_uuid) in sorted(mapping.items()):
         rows.append(
@@ -210,18 +244,26 @@ def save_cached_file_case_mapping(cache_path: Path, mapping: dict[str, tuple[str
                 "case_id": patient_id,
                 "submitter_id": patient_id,
                 "case_uuid": case_uuid or "",
+                "aliquot": aliquots.get(file_name, ""),
             }
         )
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=["file_name", "case_id", "submitter_id", "case_uuid"]).to_csv(cache_path, index=False)
+    pd.DataFrame(
+        rows, columns=["file_name", "case_id", "submitter_id", "case_uuid", "aliquot"]
+    ).to_csv(cache_path, index=False)
 
 
-def fetch_gdc_file_mapping(file_ids: list[str]) -> dict[str, tuple[str, str | None]]:
+def fetch_gdc_file_mapping(
+    file_ids: list[str], *, include_aliquot: bool = False
+) -> dict[str, tuple[str, str | None]] | tuple[dict[str, tuple[str, str | None]], dict[str, str]]:
     if not file_ids:
-        return {}
+        return ({}, {}) if include_aliquot else {}
     url = "https://api.gdc.cancer.gov/files"
     fields = "file_id,file_name,cases.submitter_id,cases.case_id"
+    if include_aliquot:
+        fields += ",associated_entities.entity_submitter_id,associated_entities.entity_type"
     result: dict[str, tuple[str, str | None]] = {}
+    aliquots: dict[str, str] = {}
     for start in range(0, len(file_ids), 100):
         chunk = file_ids[start : start + 100]
         request = urllib.request.Request(
@@ -253,6 +295,19 @@ def fetch_gdc_file_mapping(file_ids: list[str]) -> dict[str, tuple[str, str | No
             patient_id = normalize_patient_id(case.get("submitter_id"))
             if file_name and patient_id:
                 result[file_name] = (patient_id, case.get("case_id"))
+                if include_aliquot:
+                    aliquot = next(
+                        (
+                            str(entity.get("entity_submitter_id") or "")
+                            for entity in hit.get("associated_entities") or []
+                            if entity.get("entity_type") == "aliquot"
+                        ),
+                        "",
+                    )
+                    if aliquot:
+                        aliquots[file_name] = aliquot
+    if include_aliquot:
+        return result, aliquots
     return result
 
 
@@ -303,6 +358,7 @@ def build_gene_lookup(
     file_map.update(load_supplement_file_case_mapping(config.study))
     cache_path = get_rna_case_cache_path(config.study)
     file_map.update(load_cached_file_case_mapping(cache_path))
+    aliquots = load_cached_aliquot_map(cache_path)
     gene_files = iter_files(Path(config.raw.gene_root), "*.rna_seq.augmented_star_gene_counts.tsv")
     gene_paths = {path.name: path for path in gene_files}
     unmapped = [name for name in gene_paths if name not in file_map]
@@ -312,18 +368,19 @@ def build_gene_lookup(
         file_ids = [manifest_map[name] for name in unmapped if name in manifest_map]
         if file_ids:
             try:
-                fetched_mapping = fetch_gdc_file_mapping(file_ids)
+                fetched_mapping, fetched_aliquots = fetch_gdc_file_mapping(file_ids, include_aliquot=True)
                 file_map.update(fetched_mapping)
+                aliquots.update(fetched_aliquots)
                 if fetched_mapping:
                     cached_mapping = load_cached_file_case_mapping(cache_path)
                     cached_mapping.update(fetched_mapping)
-                    save_cached_file_case_mapping(cache_path, cached_mapping)
+                    save_cached_file_case_mapping(cache_path, cached_mapping, aliquots)
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 print(f"[WARN] GDC API lookup failed for {config.study}: {exc}")
 
     case_lookup = load_case_lookup(config)
     allowed_projects = set(config.raw.project_filter)
-    gene_lookup: dict[str, tuple[str, Path]] = {}
+    candidates: dict[str, list[tuple[str, Path]]] = {}
     unresolved: list[str] = []
     for file_name, file_path in gene_paths.items():
         mapped = file_map.get(file_name)
@@ -335,7 +392,28 @@ def build_gene_lookup(
         project_id = ((case or {}).get("project") or {}).get("project_id", "")
         if allowed_projects and project_id not in allowed_projects:
             continue
-        gene_lookup[patient_id] = (file_name, file_path)
+        candidates.setdefault(patient_id, []).append((file_name, file_path))
+
+    # 同一患者多个 RNA 文件时按取样规则确定性选择：显式 pin 优先，
+    # 否则 aliquot 条形码字典序最小者优先（01A 主瘤 < 01B < 05A 新增原发；
+    # 同 aliquot 时小板号优先）。无 aliquot 信息的文件排最后，再按文件名字典序兜底。
+    pins = load_rna_file_pins(config.study)
+    gene_lookup: dict[str, tuple[str, Path]] = {}
+    for patient_id, cands in candidates.items():
+        cands.sort(key=lambda item: (aliquots.get(item[0], "zzzz"), item[0]))
+        pinned_name = pins.get(patient_id)
+        if pinned_name:
+            for file_name, file_path in cands:
+                if file_name == pinned_name:
+                    gene_lookup[patient_id] = (file_name, file_path)
+                    break
+            else:
+                raise ValueError(
+                    f"[{config.study}] pinned RNA file for {patient_id} not found among candidates: "
+                    f"{pinned_name} (candidates: {[name for name, _ in cands]})"
+                )
+        else:
+            gene_lookup[patient_id] = cands[0]
     return gene_lookup, sorted(unresolved)
 
 

@@ -74,7 +74,7 @@ else
 fi
 
 CLINIC_EXPERIMENT="${CLINIC_EXPERIMENT:-L0}"
-GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_gene_raw}"
+GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_cell_norm}"
 WSI_EXPERIMENT="${WSI_EXPERIMENT:-uni_v1}"
 WANDB_MODE="${WANDB_MODE:-disabled}"
 BATCH_SIZE="${BATCH_SIZE:-128}"
@@ -89,7 +89,6 @@ case "$GENE_EXPERIMENT" in
     scFoundation_embedding_cell_norm) GENE_TAG="cell_norm" ;;
     scFoundation_embedding_cell_raw) GENE_TAG="cell_raw" ;;
     scFoundation_embedding_gene_norm) GENE_TAG="gene_norm" ;;
-    scFoundation_embedding_gene_raw) GENE_TAG="gene_raw" ;;
     *) GENE_TAG="$GENE_EXPERIMENT" ;;
 esac
 

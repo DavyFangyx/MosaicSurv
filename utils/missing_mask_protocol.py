@@ -29,6 +29,8 @@ POE_TRAIN_MODALITIES = {
     "mosaic_surv_detached",
     "mosaic_surv_nojeffreys",
     "mosaic_surv_nodropout",
+    "mosaic_surv_bs32",
+    "mosaic_surv_event_cox",
 }
 MISSING_MODES = ("model_gen", "unified_mask_csv")
 

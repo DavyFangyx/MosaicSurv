@@ -213,10 +213,11 @@ def generate_splits_for_study(
     metadata_csv = Path(config.metadata_csv)
     output_dir = Path(config.split_dir)
     eligibility_df, summary = build_split_eligibility(study)
-    output_dir.mkdir(parents=True, exist_ok=True)
     eligibility_path = output_dir / "split_eligibility.csv"
-    eligibility_df.to_csv(eligibility_path, index=False)
     cohort_metadata_path = output_dir / "split_cohort_metadata.csv"
+    if not validate_only:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        eligibility_df.to_csv(eligibility_path, index=False)
     status = "ok"
 
     if dry_run and not metadata_csv.exists():

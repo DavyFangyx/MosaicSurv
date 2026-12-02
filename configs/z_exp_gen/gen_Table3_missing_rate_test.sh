@@ -85,7 +85,7 @@ MISSING_PATTERNS=(
 )
 
 CLINIC_EXPERIMENT="${CLINIC_EXPERIMENT:-L0}"
-GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_gene_raw}"
+GENE_EXPERIMENT="${GENE_EXPERIMENT:-scFoundation_embedding_cell_norm}"
 WSI_EXPERIMENT="${WSI_EXPERIMENT:-uni_v1}"
 WANDB_MODE="${WANDB_MODE:-disabled}"
 BATCH_SIZE="${BATCH_SIZE:-128}"
@@ -102,7 +102,6 @@ case "$GENE_EXPERIMENT" in
     scFoundation_embedding_cell_norm) GENE_TAG="cell_norm" ;;
     scFoundation_embedding_cell_raw) GENE_TAG="cell_raw" ;;
     scFoundation_embedding_gene_norm) GENE_TAG="gene_norm" ;;
-    scFoundation_embedding_gene_raw) GENE_TAG="gene_raw" ;;
     *) GENE_TAG="$GENE_EXPERIMENT" ;;
 esac
 
@@ -132,6 +131,8 @@ preset_result_folder() {
         mosaic_surv_single) echo "mosaic_surv_single" ;;
         mosaic_surv_multi) echo "mosaic_surv_multi" ;;
         mosaic_surv) echo "mosaic_surv" ;;
+        mosaic_surv_bs32) echo "mosaic_surv_bs32" ;;
+        mosaic_surv_event_cox) echo "mosaic_surv_event_cox" ;;
         modality_concat_zero) echo "modality_concat__resampler__zero" ;;
         modality_concat_mean) echo "modality_concat__resampler__mean" ;;
         *) echo "$preset" ;;
@@ -163,6 +164,12 @@ for study in "${STUDIES[@]}"; do
                     extra_lines=$'BAG_LOSS=cox_surv\nBATCH_SIZE_STAGE1='"$BATCH_SIZE_STAGE1"$'\nMAX_EPOCHS_STAGE1='"$MAX_EPOCHS_STAGE1"
                     ;;
                 mosaic_surv|mosaic_surv_single|mosaic_surv_multi|mosaic_surv_noenum|mosaic_surv_kl|mosaic_surv_detached|mosaic_surv_nojeffreys)
+                    extra_lines=$'BAG_LOSS=cox_surv\nBATCH_SIZE_STAGE1='"$BATCH_SIZE_STAGE1"$'\nMAX_EPOCHS_STAGE1='"$MAX_EPOCHS_STAGE1"$'\n'"$MOSAIC_EXTRA_LINES"
+                    ;;
+                mosaic_surv_bs32)
+                    extra_lines=$'BAG_LOSS=cox_surv\nBATCH_SIZE_STAGE1='"$BATCH_SIZE_STAGE1"$'\nMAX_EPOCHS_STAGE1='"$MAX_EPOCHS_STAGE1"$'\n'"$MOSAIC_EXTRA_LINES"$'\nBATCH_SIZE=32'
+                    ;;
+                mosaic_surv_event_cox)
                     extra_lines=$'BAG_LOSS=cox_surv\nBATCH_SIZE_STAGE1='"$BATCH_SIZE_STAGE1"$'\nMAX_EPOCHS_STAGE1='"$MAX_EPOCHS_STAGE1"$'\n'"$MOSAIC_EXTRA_LINES"
                     ;;
                 modality_concat_zero)

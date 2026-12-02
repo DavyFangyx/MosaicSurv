@@ -237,6 +237,8 @@ def _process_args():
                             'mosaic_surv_detached',
                             'mosaic_surv_nojeffreys',
                             'mosaic_surv_nodropout',
+                            'mosaic_surv_bs32',
+                            'mosaic_surv_event_cox',
                             'modality_concat',
                             'mvae_poe',
                             'mopoe',
@@ -298,6 +300,8 @@ def _process_args():
         "mosaic_surv_detached",
         "mosaic_surv_nojeffreys",
         "mosaic_surv_nodropout",
+        "mosaic_surv_bs32",
+        "mosaic_surv_event_cox",
     }:
         args.poe_variant = "C"
 

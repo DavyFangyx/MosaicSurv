@@ -152,6 +152,7 @@ def process_hgcn_model_dir(model_dir: Path, folds: list[int], out_csv: Path) -> 
         AUC_LANDMARK_MONTHS,
         IBS_GRID_MONTHS,
         MIN_EVENTS_FOR_AUC,
+        landmark_has_cases_controls,
         breslow_survival,
         compute_ibs,
         compute_landmark_aucs,
@@ -308,8 +309,8 @@ def process_hgcn_model_dir(model_dir: Path, folds: list[int], out_csv: Path) -> 
             n_events = int(((test_cens < 1.0) & (test_times <= landmark)).sum())
             row[f"n_events_{int(landmark)}"] = n_events
             if (
-                test_min <= landmark <= test_max
-                and n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 5)
+                n_events >= MIN_EVENTS_FOR_AUC.get(landmark, 1)
+                and landmark_has_cases_controls(test_times, test_cens, landmark)
             ):
                 available.append(landmark)
         for landmark in AUC_LANDMARK_MONTHS:

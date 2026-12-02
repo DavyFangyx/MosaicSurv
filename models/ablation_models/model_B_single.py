@@ -20,14 +20,30 @@ class SurvTriPoEVAE_BSingle(SurvTriPoEVAE):
     def _wsi_reconstruction_target(self, wsi_tokens):
         return wsi_tokens.reshape(wsi_tokens.shape[0], -1)
 
-    def forward(self, x_path, x_omic, x_clinic, wsi_mask=None, avail=None):
+    def forward(self, x_path, x_omic, x_clinic, wsi_mask=None, avail=None, avail_observed=None):
         if not (self.training_stage == "stage2" and self.backbone_frozen):
-            return super().forward(x_path, x_omic, x_clinic, wsi_mask=wsi_mask, avail=avail)
+            return super().forward(
+                x_path,
+                x_omic,
+                x_clinic,
+                wsi_mask=wsi_mask,
+                avail=avail,
+                avail_observed=avail_observed,
+            )
 
         x_omic = self._reshape_gene(x_omic.float())
         x_clinic = self._reshape_clinic(x_clinic.float())
         x_path = x_path.float()
         available_mask = self._normalize_avail(avail, x_path.device)
+        observed_mask = available_mask if avail_observed is None else self._normalize_avail(avail_observed, x_path.device)
+
+        def _mask_rows(value, mask):
+            shape = (mask.shape[0],) + (1,) * (value.ndim - 1)
+            return torch.where(mask.view(shape), value, torch.zeros_like(value))
+
+        x_path = _mask_rows(x_path, observed_mask[:, 0])
+        x_omic = _mask_rows(x_omic, observed_mask[:, 1])
+        x_clinic = _mask_rows(x_clinic, observed_mask[:, 2])
         batch_size = x_path.shape[0]
 
         wsi_tokens = self.wsi_resampler(x_path, padding_mask=wsi_mask)
@@ -48,6 +64,7 @@ class SurvTriPoEVAE_BSingle(SurvTriPoEVAE):
                 "gene": x_omic.reshape(batch_size, -1),
                 "clinic": x_clinic.reshape(batch_size, -1),
             },
+            available_mask=observed_mask,
         )
         jeffreys = self.jeffreys(mu_joint, logvar_joint)
 
@@ -79,6 +96,7 @@ class SurvTriPoEVAE_BSingle(SurvTriPoEVAE):
             "logvar_list": logvar_list,
             "poe_weights": poe_weights,
             "available_mask": available_mask,
+            "observed_mask": observed_mask,
             "wsi_tokens": wsi_tokens,
             "recon_losses": recon_losses,
             "recon_total": recon_losses["total"],

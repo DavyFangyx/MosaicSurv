@@ -12,23 +12,24 @@ EVE3 真实缺失评估汇总表（参照 Table2 口径）。
     （缺P=CG、缺G=PC、仅G、仅P，来自 data_tcgal_stats class_code）。
   - PCG 参照列：同一折模型在完整测试集上的 C-index，直接复用
     Table2 树顶层 test_result.csv（PCG 子集口径）与 Table1 L0Test poe 树
-    （mosaic_surv）；hgcn 缺 pack 无法预测缺失患者，仅出参照列并表注。
+    （mosaic_surv）；HGCN 天然缺失结果默认读取独立结果目录。
 
 输入：
   - results/EVE3_Table2_Modality_Missing_Natural/{study}/{model}/split_{k}_results.pkl
-  - results/Table2_Baselines/{study}__L0__gene_raw__uni_v1/{model}/test_result.csv
+  - results/Table2_Baselines/{study}__L0__cell_norm__uni_v1/{model}/test_result.csv
   - data_tcgal_stats/{DISPLAY}/{DISPLAY}_patients.csv（has_* 与 class_code）
 
 输出（results_display/EVE3_Table2_Modality_Missing_Natural/）：
-  - EVE3_Mixed_Cindex_Matrix.csv（行=模型；列=Mixed(全部)/缺P/缺G/仅G/仅P/PCG参照，值 mean±std）
+  - EVE3_Mixed_Cindex_Matrix.csv（行=模型；列=Mixed(全部)/缺P/缺G/仅G/仅P/PCG参照，Mixed/缺失类型为合并折 mean±std，PCG 为七癌种等权均值）
   - EVE3_missing_stats.csv（表注：每数据集各缺失类型的缺失人数/事件数/可比对数）
 
 用法（SurvPGC_results_display env）:
-  python results_display/scripts/EVE3_Table2_Modality_Missing_Natural.py
+  python results_display/scripts/EVE3_Table2_Modality_Missing_Natural.py --hgcn-root results/EVE3_HGCN_Modality_Missing_Natural --out-root results_display/EVE3_Table2_Modality_Missing_Natural_HGCN
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import pickle
 import sys
@@ -36,6 +37,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from archive_utils import read_fold_cindex
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 if _PROJECT_ROOT not in sys.path:
@@ -54,8 +57,18 @@ OUTPUT_ROOT = Path("results_display/EVE3_Table2_Modality_Missing_Natural")
 
 EVE3_STUDIES = ["tcga_brca", "tcga_coad", "tcga_kirc", "tcga_kirp",
                 "tcga_lihc", "tcga_luad", "tcga_lusc"]
+# 顺序即矩阵行序：六模型统一命名，基线在前、主模型 MOSAIC-Surv 最后。
 EVE3_MODELS = ["modality_concat_zero", "modality_concat_mean", "mvae_poe",
-               "mopoe", "mosaic_surv", "hgcn"]
+               "mopoe", "hgcn", "mosaic_surv"]
+# 行标签统一命名（与 Table2 展示口径一致）。
+EVE3_MODEL_LABELS = {
+    "modality_concat_zero": "Concat-zero",
+    "modality_concat_mean": "Concat-mean",
+    "mvae_poe": "MVAE",
+    "mopoe": "MoPoE",
+    "hgcn": "HGCN",
+    "mosaic_surv": "MOSAIC-Surv",
+}
 TABLE2_DIR_NAMES = {
     "modality_concat_zero": "modality_concat__resampler__zero",
     "modality_concat_mean": "modality_concat__resampler__mean",
@@ -85,10 +98,15 @@ def load_study_missing(study: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return missing, usable
 
 
-def load_pkl(pkl_path: Path) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:
+def load_pkl(pkl_path: Path, *, strict: bool = False) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:
     with pkl_path.open("rb") as handle:
         payload = pickle.load(handle)
     case_ids = [str(cid) for cid in payload]
+    if strict:
+        for cid in case_ids:
+            for key in ("time", "risk", "censorship"):
+                if np.asarray(payload[cid][key]).size != 1:
+                    raise ValueError(f"{pkl_path}/{cid}: {key} must be scalar")
     times = np.asarray([float(np.asarray(payload[cid]["time"]).reshape(-1)[0]) for cid in case_ids])
     risks = np.asarray([float(np.asarray(payload[cid]["risk"]).reshape(-1)[0]) for cid in case_ids])
     cens = np.asarray([float(np.asarray(payload[cid]["censorship"]).reshape(-1)[0]) for cid in case_ids])
@@ -123,30 +141,41 @@ def pair_cindex(times, events, risks, in_group: np.ndarray) -> tuple[float, int]
 def read_pcg_reference(study: str, model: str) -> list[float]:
     """PCG 参照：同一模型在第 k 折完整测试集上的 C-index（复用既有 test_result.csv）。"""
     if model == "mosaic_surv":
-        candidates = sorted(TABLE1_ROOT.glob(f"L0_*_poe_model_val/{study}__L0__cell_norm__uni_v1__mosaic_surv/mosaic_surv"))
-        csv_path = candidates[0] / "test_result.csv" if candidates else None
+        token = study.removeprefix("tcga_").upper()
+        candidate = (
+            TABLE1_ROOT / f"L0_{token}_poe_model_val"
+            / f"{study}__L0__cell_norm__uni_v1__mosaic_surv" / "mosaic_surv"
+        )
+        csv_path = candidate / "test_result.csv" if candidate.is_dir() else None
     elif model == "hgcn":
-        csv_path = TABLE2_ROOT / f"{study}__L0__gene_raw__uni_v1" / "hgcn" / "test_result.csv"
+        csv_path = TABLE2_ROOT / f"{study}__L0__cell_norm__uni_v1" / "hgcn" / "test_result.csv"
     else:
-        csv_path = (TABLE2_ROOT / f"{study}__L0__gene_raw__uni_v1"
+        csv_path = (TABLE2_ROOT / f"{study}__L0__cell_norm__uni_v1"
                     / TABLE2_DIR_NAMES[model] / "test_result.csv")
     if csv_path is None or not csv_path.is_file():
         return []
-    df = pd.read_csv(csv_path)
-    col = "test_cindex" if "test_cindex" in df.columns else None
-    if col is None:
-        # hgcn 的 fold_result.csv 可能是其他列名，做一次宽松匹配
-        for candidate in ("cindex", "C_index", "test_c_index"):
-            if candidate in df.columns:
-                col = candidate
-                break
-    if col is None:
-        return []
-    values = df[col].dropna().astype(float)
-    return values.tolist()
+    return list(read_fold_cindex(csv_path).values())
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="EVE3 天然缺失混合配对 C-index")
+    parser.add_argument("--hgcn-root", type=Path, default=Path("results/EVE3_HGCN_Modality_Missing_Natural"), help="独立 HGCN 结果根，严格核验所有队列与折")
+    parser.add_argument("--out-root", type=Path, default=OUTPUT_ROOT)
+    args = parser.parse_args()
+    if args.hgcn_root is not None:
+        if args.out_root != OUTPUT_ROOT and args.out_root.exists():
+            raise FileExistsError(f"refusing to overwrite reviewed EVE3 output: {args.out_root}")
+        expected = [args.hgcn_root / study / "hgcn" / f"split_{fold}_results.pkl"
+                    for study in EVE3_STUDIES for fold in range(5)]
+        missing = [str(path) for path in expected if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(f"incomplete HGCN EVE3 results: {missing}")
+    expected = [EVE3_ROOT / study / model / f"split_{fold}_results.pkl"
+                for study in EVE3_STUDIES for model in EVE3_MODELS if model != "hgcn"
+                for fold in range(5)]
+    missing = [str(path) for path in expected if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"incomplete EVE3 results ({len(missing)}/{len(expected)} missing): {missing}")
     # per (model, type) 的跨数据集合并缓存：fold -> (conc, comp)
     merged: dict[tuple[str, str | None], dict[int, tuple[float, int]]] = {}
     missing_stats_rows: list[dict[str, object]] = []
@@ -154,6 +183,16 @@ def main() -> None:
 
     for study in EVE3_STUDIES:
         all_missing, usable_missing = load_study_missing(study)
+        if args.hgcn_root is not None:
+            if usable_missing["submitter_id"].astype(str).duplicated().any():
+                raise ValueError(f"{study}: duplicate natural-missing patient IDs")
+            for row in usable_missing.itertuples():
+                flags = [row.has_P, row.has_G, row.has_C]
+                code = str(row.class_code)
+                expected = "".join(name for name, flag in zip("PGC", flags) if flag == 1)
+                if (any(flag not in (0, 1) for flag in flags) or code not in CLASS_TO_TYPE
+                        or set(code) != set(expected) or len(code) != len(expected)):
+                    raise ValueError(f"{study}/{row.submitter_id}: class_code disagrees with availability")
         missing_set = set(usable_missing["submitter_id"].astype(str))
         class_map = dict(zip(usable_missing["submitter_id"].astype(str),
                              usable_missing["class_code"].astype(str)))
@@ -163,21 +202,41 @@ def main() -> None:
                             eve3_meta[["survival_months", "censorship"]].to_dict("records")))
 
         for model in EVE3_MODELS:
-            if model == "hgcn":
-                pcg_reference.setdefault(model, []).extend(read_pcg_reference(study, model))
+            if model == "hgcn" and args.hgcn_root is None:
+                ref = read_pcg_reference(study, model)
+                if len(ref) != 5 or not np.isfinite(ref).all():
+                    raise ValueError(f"{study}/{model}: requires five finite PCG references; got {len(ref)}")
+                pcg_reference.setdefault(model, []).append(float(np.mean(ref)))
                 continue
-            model_dir = EVE3_ROOT / study / model
+            result_root = args.hgcn_root if model == "hgcn" else EVE3_ROOT
+            model_dir = result_root / study / model
             if not model_dir.is_dir():
-                continue
+                raise FileNotFoundError(model_dir)
             for fold in range(5):
                 pkl = model_dir / f"split_{fold}_results.pkl"
                 if not pkl.is_file():
-                    continue
-                case_ids, times, risks, cens = load_pkl(pkl)
+                    raise FileNotFoundError(pkl)
+                case_ids, times, risks, cens = load_pkl(pkl, strict=args.hgcn_root is not None)
+                if args.hgcn_root is not None:
+                    split = pd.read_csv(f"splits/5foldcv/{study}/splits_{fold}.csv")
+                    test_ids = set(split["test"].dropna().astype(str))
+                    expected_ids = test_ids | missing_set
+                    if len(case_ids) != len(set(case_ids)) or set(case_ids) != expected_ids:
+                        raise ValueError(f"{pkl}: patient-set mismatch; missing={sorted(expected_ids - set(case_ids))}, "
+                                         f"unexpected={sorted(set(case_ids) - expected_ids)}")
+                    if (not np.isfinite(risks).all() or not np.isfinite(times).all()
+                            or not np.isin(cens, [0, 1]).all()):
+                        raise ValueError(f"{pkl}: invalid survival/risk values")
+                    for i, cid in enumerate(case_ids):
+                        if (times[i] != float(np.float32(meta_map[cid]["survival_months"]))
+                                or cens[i] != meta_map[cid]["censorship"]):
+                            raise ValueError(f"{pkl}/{cid}: survival labels disagree with EVE3 metadata")
                 events = (1.0 - cens) > 0.5
                 in_missing = np.asarray([cid in missing_set for cid in case_ids])
                 # 全部缺失类型
                 conc, comp = pair_cindex(times, events, risks, in_missing)
+                if args.hgcn_root is not None and comp == 0:
+                    raise ValueError(f"{pkl}: no natural-missing comparable pairs")
                 key = (model, None)
                 merged.setdefault(key, {}).setdefault(fold, [0.0, 0])
                 merged[key][fold][0] += conc
@@ -191,7 +250,10 @@ def main() -> None:
                     merged.setdefault(key_t, {}).setdefault(fold, [0.0, 0])
                     merged[key_t][fold][0] += conc_t
                     merged[key_t][fold][1] += comp_t
-            pcg_reference.setdefault(model, []).extend(read_pcg_reference(study, model))
+            reference = read_pcg_reference(study, model)
+            if len(reference) != 5 or not np.isfinite(reference).all():
+                raise ValueError(f"{study}/{model}: requires five finite PCG references")
+            pcg_reference.setdefault(model, []).append(float(np.mean(reference)))
 
         # 表注统计：每数据集每缺失类型的缺失人数/事件数
         for type_col, class_codes in (
@@ -210,7 +272,9 @@ def main() -> None:
     # 汇总矩阵：先算六类全值
     rows = []
     for model in EVE3_MODELS:
-        row: dict[str, object] = {"Model": model_display_name(model)}
+        row: dict[str, object] = {
+            "Model": EVE3_MODEL_LABELS.get(model, model_display_name(model))
+        }
         for type_col in ([None] + ALL_MISSING_TYPES):
             key = (model, type_col)
             folds = merged.get(key, {})
@@ -222,12 +286,11 @@ def main() -> None:
                 row[type_col or "Mixed C-index（全部）"] = "-"
                 continue
             mean = float(np.mean(c_k))
-            std = float(np.std(c_k, ddof=1)) if len(c_k) > 1 else 0.0
+            std = float(np.std(c_k, ddof=0)) if len(c_k) > 1 else 0.0
             row[type_col or "Mixed C-index（全部）"] = f"{mean:.3f}±{std:.3f}"
         ref = pcg_reference.get(model, [])
         row["PCG 参照（完整-完整）"] = (
-            f"{np.mean(ref):.3f}±{np.std(ref, ddof=1):.3f}" if len(ref) > 1
-            else (f"{ref[0]:.3f}" if ref else "-"))
+            f"{np.mean(ref):.3f}" if len(ref) == len(EVE3_STUDIES) else "-")
         rows.append(row)
 
     df_full = pd.DataFrame(rows, columns=[
@@ -238,20 +301,21 @@ def main() -> None:
     df_present = df_full[["Model", "Mixed C-index（全部）", *present_types,
                           "PCG 参照（完整-完整）"]]
     stats_df = pd.DataFrame(missing_stats_rows)
-    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
-    df_full.to_csv(OUTPUT_ROOT / "EVE3_Mixed_Cindex_Matrix_full.csv", index=False)
-    df_present.to_csv(OUTPUT_ROOT / "EVE3_Mixed_Cindex_Matrix.csv", index=False)
-    stats_df.to_csv(OUTPUT_ROOT / "EVE3_missing_stats.csv", index=False)
+    args.out_root.mkdir(parents=True, exist_ok=True)
+    df_full.to_csv(args.out_root / "EVE3_Mixed_Cindex_Matrix_full.csv", index=False)
+    df_present.to_csv(args.out_root / "EVE3_Mixed_Cindex_Matrix.csv", index=False)
+    stats_df.to_csv(args.out_root / "EVE3_missing_stats.csv", index=False)
     print("== 完整表（6 种缺失类型全列）==")
     print(df_full.to_string(index=False))
     print("\n== 精简表（只写有的缺失类型）==")
     print(df_present.to_string(index=False))
-    print(f"\n[WRITE] {OUTPUT_ROOT / 'EVE3_Mixed_Cindex_Matrix_full.csv'}")
-    print(f"[WRITE] {OUTPUT_ROOT / 'EVE3_Mixed_Cindex_Matrix.csv'}")
-    print(f"[WRITE] {OUTPUT_ROOT / 'EVE3_missing_stats.csv'}")
+    print(f"\n[WRITE] {args.out_root / 'EVE3_Mixed_Cindex_Matrix_full.csv'}")
+    print(f"[WRITE] {args.out_root / 'EVE3_Mixed_Cindex_Matrix.csv'}")
+    print(f"[WRITE] {args.out_root / 'EVE3_missing_stats.csv'}")
     print("\n口径：混合 C-index 仅在数据集内部配对，跨数据集按折合并（Σ conc / Σ comp），5 折 mean±std；")
-    print("      PCG 参照 = 同折模型完整测试集 C-index（复用 Table2 顶层 / Table1 L0Test poe 树 test_result.csv）；")
-    print("      hgcn 缺图 pack 无法预测缺失患者，仅出参照列；")
+    print("      PCG 参照 = 七癌种完整测试集五折均值的等权平均（复用 Table2 / Table1 test_result.csv）；")
+    print("      hgcn 按独立前向结果计算天然缺失指标；" if args.hgcn_root is not None
+          else "      hgcn 尚未接入本次输入，仅出完整病例参照列；")
     print("      完整表 6 种缺失类型全列（无患者的记 '-'）；精简表只保留有患者的类型；")
     print("      各类型缺失人数/事件数表注见 EVE3_missing_stats.csv。")
 

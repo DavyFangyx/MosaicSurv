@@ -295,7 +295,7 @@ class SurvTriPoEVAE(nn.Module):
             # forward 的生存头已按 stage2 规则使用后验均值 μ；z 仅用于 VAE 重建。
             return loss_fn(h=cached["risk"], t=event_time, c=censor)
         if avail_real is None:
-            avail_real = torch.ones_like(cached["available_mask"])
+            avail_real = cached.get("observed_mask", cached["available_mask"])
         result = multi_pattern_surv_step(
             mu_list=cached["mu_list"],
             logvar_list=cached["logvar_list"],
@@ -307,19 +307,20 @@ class SurvTriPoEVAE(nn.Module):
             min_batch_for_cox=min_batch_for_cox,
             loss_fn=loss_fn,
             stop_grad_poe=self.surv_detach_poe,
+            event_weighted_active=getattr(self, "_event_weighted_active", False),
         )
         cached["pattern_surv"] = result
-        mu_joint_pgc, _, _ = self.poe(
+        mu_joint_observed, _, _ = self.poe(
             mus=cached["mu_list"],
             logvars=cached["logvar_list"],
-            available_mask=torch.ones_like(cached["available_mask"]),
+            available_mask=avail_real,
         )
-        cached["risk"] = self.pattern_head(mu_joint_pgc, pattern_id=7)
+        cached["risk"] = self.pattern_head(mu_joint_observed, pattern_id=bits_to_id(avail_real))
         if int(result.get("n_patterns", 1) or 0) == 0 and self.poe_variant in ("A", "B"):
             # 兜底：batch 样本数不足 min_batch_for_cox（如 epoch 末班不足 8 个样本）时
             # 所有 pattern 子集都会被跳过，loss 退化为无梯度常数 0；
             # A/B 变体的损失只含 survival 项，backward 会直接崩溃。
-            # 退化为全体可用联合后验（pattern 7），保证损失有梯度。
+            # 沿用 A/B 小批次回退，但只使用患者真实可用模态的联合后验。
             result["loss"] = loss_fn(h=cached["risk"], t=event_time, c=censor)
             result["n_patterns"] = 1
         return result["loss"]
@@ -387,14 +388,25 @@ class SurvTriPoEVAE(nn.Module):
         risk = self.classifier(fused)
         return risk, fused
 
-    def forward(self, x_path, x_omic, x_clinic, wsi_mask=None, avail=None):
+    def forward(self, x_path, x_omic, x_clinic, wsi_mask=None, avail=None, avail_observed=None):
         x_omic = self._reshape_gene(x_omic.float())
         x_clinic = self._reshape_clinic(x_clinic.float())
         x_path = x_path.float()
 
         available_mask = self._normalize_avail(avail, x_path.device)
+        if avail_observed is None:
+            observed_mask = available_mask
+        else:
+            observed_mask = self._normalize_avail(avail_observed, x_path.device)
         batch_size = x_path.shape[0]
 
+        def _mask_rows(value, mask):
+            shape = (mask.shape[0],) + (1,) * (value.ndim - 1)
+            return torch.where(mask.view(shape), value, torch.zeros_like(value))
+
+        x_path = _mask_rows(x_path, observed_mask[:, 0])
+        x_omic = _mask_rows(x_omic, observed_mask[:, 1])
+        x_clinic = _mask_rows(x_clinic, observed_mask[:, 2])
         wsi_tokens = self.wsi_resampler(x_path, padding_mask=wsi_mask)
         mu_list, logvar_list = self._encode_tokens(wsi_tokens, x_omic, x_clinic)
 
@@ -426,6 +438,7 @@ class SurvTriPoEVAE(nn.Module):
                 "gene": target_gene,
                 "clinic": target_clinic,
             },
+            available_mask=observed_mask,
         )
         jeffreys = self.jeffreys(mu_joint, logvar_joint)
         survival_latent = self._select_latent_for_survival(mu_joint, z_joint)
@@ -441,6 +454,7 @@ class SurvTriPoEVAE(nn.Module):
             "logvar_list": logvar_list,
             "poe_weights": poe_weights,
             "available_mask": available_mask,
+            "observed_mask": observed_mask,
             "wsi_tokens": wsi_tokens,
             "recon_losses": recon_losses,
             "recon_total": recon_losses["total"],

@@ -57,6 +57,7 @@ generate_table4_ablation_test_configs() {
 
     local script_dir out_dir clinic_experiment gene_experiment wsi_experiment
     local batch_size max_epochs warmup_epochs run_name_base file_prefix
+    local eval_modalities missing_mode
     local seq created skipped preset fname target gene_tag stage1_pool stage1_pool_tag
 
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -67,6 +68,8 @@ generate_table4_ablation_test_configs() {
     batch_size="${MOSAIC_BATCH_SIZE}"
     max_epochs="${MAX_EPOCHS:-20}"
     warmup_epochs="${WARMUP_EPOCHS:-3}"
+    eval_modalities="${EVAL_MODALITIES:-off}"
+    missing_mode="${MISSING_MODE:-model_gen}"
     stage1_pool="${POE_STAGE1_STUDIES:-brca,coad,kirc,kirp,lihc,luad,lusc}"
     stage1_pool_tag=" $(normalize_stage1_pool_tag "$stage1_pool" | tr '\n' ' ') "
 
@@ -74,7 +77,6 @@ generate_table4_ablation_test_configs() {
         scFoundation_embedding_cell_norm) gene_tag="cell_norm" ;;
         scFoundation_embedding_cell_raw) gene_tag="cell_raw" ;;
         scFoundation_embedding_gene_norm) gene_tag="gene_norm" ;;
-        scFoundation_embedding_gene_raw) gene_tag="gene_raw" ;;
         *) gene_tag="$gene_experiment" ;;
     esac
 
@@ -159,6 +161,8 @@ BATCH_SIZE_STAGE1=$batch_size_stage1
 MAX_EPOCHS=$max_epochs
 MAX_EPOCHS_STAGE1=$max_epochs_stage1
 WARMUP_EPOCHS=$warmup_epochs
+EVAL_MODALITIES=$eval_modalities
+MISSING_MODE=$missing_mode
 POE_BETA_TARGET=$preset_beta
 POE_SURV_LAMBDA=$preset_lambda
 LR=$MOSAIC_LR

@@ -229,7 +229,7 @@ mmhid 见 `model_utils.py:578,599`；`BETAFIX` 见 `utils/core_utils.py:1732`（
 
 A1 比较主模型、single_enum、multi；A2 比较主模型、noenum、nodropout。每个变体分别与主模型比较。
 
-注意：No Enumeration 关闭枚举时，原实现把生存头输入由后验均值 μ 换成采样潜变量 z，因此原始结果不是严格单因素对照；当前实现已统一为 μ。
+No Enumeration 关闭枚举；当前实现的生存头与完整模型统一使用后验均值 μ，采样 z 只用于 VAE 重建。
 
 **B 组 — 训练范式**（读出层都是 FiLM 头）：
 
@@ -273,4 +273,4 @@ A1 比较主模型、single_enum、multi；A2 比较主模型、noenum、nodropo
 | 实验 | GENE_EXPERIMENT | CLINIC | WSI |
 |---|---|---|---|
 | Test1 / Test4 | `scFoundation_embedding_cell_norm` | L0 | uni_v1 |
-| Test2 / Test3 | `scFoundation_embedding_gene_raw` | L0 | uni_v1 |
+| Test2 / Test3 | `scFoundation_embedding_cell_norm` | L0 | uni_v1 |

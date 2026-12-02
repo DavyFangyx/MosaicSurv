@@ -17,7 +17,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--allow-gdc-api", action="store_true")
-    parser.add_argument("--gene-embedding", default="scFoundation_embedding_gene_raw")
+    parser.add_argument("--gene-embedding", default="scFoundation_embedding_cell_norm")
     parser.add_argument("--wsi-experiment", default="uni_v1")
     return parser.parse_args()
 

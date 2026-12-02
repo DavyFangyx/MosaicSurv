@@ -27,6 +27,7 @@ import math
 import os
 import pickle
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,9 +37,11 @@ from archive_utils import archive_existing_artifacts, archive_path
 from model_names import display_name as model_display_name, is_main_model
 
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
+from PIL import Image, ImageDraw, ImageFont
 from scipy import stats
 
 
@@ -53,14 +56,11 @@ STUDY_FOLDER_RE = re.compile(r"^(L\d+)_([A-Za-z0-9]+)_(full_model_val|poe_model_
 STUDY_SPECS = [
     ("BRCA", "tcga_brca"),
     ("COAD", "tcga_coad"),
-    ("KICH", "tcga_kich"),
     ("KIRC", "tcga_kirc"),
     ("KIRP", "tcga_kirp"),
     ("LIHC", "tcga_lihc"),
     ("LUAD", "tcga_luad"),
     ("LUSC", "tcga_lusc"),
-    ("PRAD", "tcga_prad"),
-    ("READ", "tcga_read"),
 ]
 STUDY_TOKEN_TO_NAME = {token: study for token, study in STUDY_SPECS}
 STUDY_NAME_TO_TOKEN = {study: token for token, study in STUDY_SPECS}
@@ -82,6 +82,21 @@ LOW_COLOR = "#2ca02c"
 HIGH_COLOR = "#d62728"
 LOW_LABEL = "Low risk"
 HIGH_LABEL = "High risk"
+PAPER_MODEL_LABELS = {
+    "abmil_wsi": "ABMIL",
+    "transmil_wsi": "TransMIL",
+    "mlp_clinic_flatten": "MLP-clinic",
+    "snn_clinic_flatten": "SNN-clinic",
+    "mlp_gene_f": "MLP-gene",
+    "snn_gene_f": "SNN-gene",
+    "survpc_f": "SurvPC",
+    "porpoise": "PORPOISE",
+    "survpath": "SurvPath",
+    "mcat": "MCAT",
+    "survgc_f": "SurvGC",
+    "survpgc_f": "SurvPGC",
+    "hgcn": "HGCN",
+}
 
 TIME_UNIT_LABELS = {"month": "Time (months)", "year": "Time (years)"}
 MONTHS_PER_YEAR = 12.0
@@ -124,6 +139,14 @@ def normalize_ours_model_name(token: str) -> str:
     """展示名统一走 results_display/scripts/model_names.py 的集中映射：
     映射内（mosaic_surv 家族及 Cfilm 旧拼写）给论文正式名，映射外保持旧 CamelCase。"""
     return model_display_name(token)
+
+
+def paper_model_label(model: str) -> str:
+    if is_main_model(model):
+        return "MOSAIC-Surv"
+    return PAPER_MODEL_LABELS.get(str(model).lower(), model_display_name(model))
+
+
 
 
 def extract_model_name(kind: str, csv_path: Path) -> str:
@@ -293,36 +316,47 @@ def load_oof_predictions(model_dir: Path) -> pd.DataFrame | None:
 def load_hgcn_oof_predictions(model_dir: Path) -> pd.DataFrame | None:
     """hgcn 训练器不落盘标准 split_N_results.pkl：测试集 risk 存在
     all_gnn_time.pkl，time/censorship 从 hgcn 图 pack 重建，fold 划分用
-    splits csv（复用 Table1_HGCN_Forward 的加载函数，无 GPU 需求）。"""
+    splits csv。仅加载患者名单与标签，不读取图特征，无 GPU 需求。"""
     import joblib
-
-    from Table1_HGCN_Forward import (
-        _load_effective_config,
-        _load_graphs,
-        load_hgcn_modules,
-    )
+    import csv as _csv
 
     if not (model_dir / "all_gnn_time.pkl").is_file():
         return None
     if not (model_dir / "effective_config.txt").is_file():
         return None
 
-    train, build = load_hgcn_modules()
-    config = _load_effective_config(model_dir)
+    config: dict[str, str] = {}
+    for line in (model_dir / "effective_config.txt").read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            tokens = shlex.split(value)
+            config[key.strip()] = tokens[0] if tokens else ""
     study = config.get("STUDY", "unknown")
-    patients_raw, sur_and_time, all_data = _load_graphs(train, build, config, PROJECT_ROOT)
-    patients = [str(pid) for pid in patients_raw if str(pid) in all_data]
+    explicit_pack = config.get("DATA_PACK_DIR") or config.get("DATA_PACK_DIR_PATH")
+    if explicit_pack:
+        pack_dir = Path(explicit_pack)
+        if not pack_dir.is_absolute():
+            pack_dir = PROJECT_ROOT / pack_dir
+    else:
+        components = [config.get(key) for key in ("WSI_EXPERIMENT", "GENE_EXPERIMENT", "CLINIC_EXPERIMENT")]
+        if not all(components):
+            print(f"[WARN] Missing HGCN feature configuration for {study}: {model_dir}")
+            return None
+        pack_dir = PROJECT_ROOT / "SurvPGC_Workspace" / "hgcn data" / study / "pack" / "__".join(components)
+    if not all((pack_dir / name).is_file() for name in ("patients.pkl", "sur_and_time.pkl")):
+        print(f"[WARN] no matching lightweight HGCN pack for {study}: {pack_dir}")
+        return None
+    patients_raw = joblib.load(pack_dir / "patients.pkl")
+    sur_and_time = joblib.load(pack_dir / "sur_and_time.pkl")
+    patients = [str(pid) for pid in patients_raw if str(pid) in sur_and_time]
     if not patients:
         print(f"[WARN] hgcn pack has no assembled graphs for {study}")
         return None
-    patient_sur_type, patient_and_time, _ = train.get_patients_information(
-        patients, sur_and_time
-    )
     gnn_seeds = joblib.load(model_dir / "all_gnn_time.pkl")
     if not gnn_seeds:
         return None
     seed_gnn = gnn_seeds[0]
-    split_dir = config.get("SPLIT_DIR") or str(
+    split_dir = config.get("SPLIT_DIR") or config.get("SPLIT_DIR_PATH") or str(
         PROJECT_ROOT / "splits" / "5foldcv" / study
     )
 
@@ -332,8 +366,10 @@ def load_hgcn_oof_predictions(model_dir: Path) -> pd.DataFrame | None:
         split_csv_path = Path(split_dir) / f"splits_{fold}.csv"
         if not split_csv_path.is_file():
             continue
-        _, _, test_split = train._load_split_csv(split_csv_path)
-        test_ids = train._intersect_split_ids(test_split, patients, "test", split_csv_path)
+        with split_csv_path.open(newline="", encoding="utf-8") as handle:
+            split_rows = list(_csv.DictReader(handle))
+        test_ids = [str(row.get("test", "")).strip() for row in split_rows if str(row.get("test", "")).strip()]
+        test_ids = [pid for pid in test_ids if pid in patients]
         test_ids = [pid for pid in test_ids if pid in seed_gnn]
         if not test_ids:
             continue
@@ -343,10 +379,9 @@ def load_hgcn_oof_predictions(model_dir: Path) -> pd.DataFrame | None:
                 {
                     "case_id": str(pid),
                     "fold": fold,
-                    "time": float(np.asarray(patient_and_time[pid]).reshape(-1)[0]),
+                    "time": float(np.asarray(sur_and_time[pid]).reshape(-1)[1]),
                     "risk": float(np.asarray(seed_gnn[pid]).reshape(-1)[0]),
-                    "censorship": 1.0
-                    - float(np.asarray(patient_sur_type[pid]).reshape(-1)[0]),
+                    "censorship": 1.0 - float(np.asarray(sur_and_time[pid]).reshape(-1)[0]),
                 }
             )
     if not found:
@@ -783,6 +818,82 @@ def plot_all_models(
     savefig(fig, out_path, pdf=True)
 
 
+def plot_model_cohort_mosaic(
+    model: str,
+    model_type: str,
+    results_by_study: dict[str, KMResult],
+    study_tokens: list[str],
+    out_path: Path,
+    *,
+    time_unit: str = "month",
+    annotate_hr: bool = False,
+) -> None:
+    """Plot one model across the seven requested cohorts (2x4; last cell legend).
+
+    Results are already built by ``build_km_result`` from the fold-median split,
+    so this function only rearranges existing KMResult objects and never changes
+    grouping thresholds or recomputes statistics.
+    """
+    fig, axes = plt.subplots(2, 4, figsize=(13.6, 6.3), sharex=False, sharey=True)
+    axes_arr = np.asarray(axes).reshape(2, 4)
+    for idx, token in enumerate(study_tokens[:7]):
+        ax = axes_arr.flat[idx]
+        result = results_by_study.get(token)
+        ax.set_title(token, fontsize=9, pad=3)
+        if result is None:
+            ax.text(0.5, 0.5, "missing", transform=ax.transAxes,
+                    ha="center", va="center", color="0.45", fontsize=9)
+        else:
+            draw_km(ax, result, with_legend=False, annotate_hr=annotate_hr)
+        style_km_axis(ax, show_xlabel=idx // 4 == 1, show_ylabel=idx % 4 == 0,
+                      time_unit=time_unit)
+        ax.grid(False, axis="x")
+        ax.tick_params(labelsize=7)
+    legend_ax = axes_arr.flat[7]
+    legend_ax.axis("off")
+    legend_ax.legend(handles=risk_legend_handles(), loc="center", frameon=False,
+                     fontsize=10, title="Risk group", title_fontsize=10)
+    fig.suptitle(paper_model_label(model), fontsize=13, y=0.995)
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    savefig(fig, out_path, pdf=True)
+
+
+def plot_four_model_composite(by_model_dir: Path, out_path: Path) -> None:
+    """Arrange the four requested model mosaics in a 2x2 layout."""
+    panels = [
+        ("hgcn.png", "HGCN (P+C+G)"),
+        ("survpath.png", "SurvPath (P+G)"),
+        ("survpgc_f.png", "SurvPGC (P+C+G)"),
+        ("Mosaic-Surv_Ours.png", "MOSAIC-Surv (P+C+G)"),
+    ]
+    images = []
+    for name, _ in panels:
+        with Image.open(by_model_dir / name) as image:
+            images.append(image.convert("RGB"))
+    if len({image.size for image in images}) != 1:
+        raise ValueError(f"KM panel sizes differ: {[image.size for image in images]}")
+    w, h = images[0].size
+    gap, pad = 48, 24
+    canvas = Image.new("RGB", (2 * w + gap + 2 * pad, 2 * h + gap + 2 * pad), "white")
+    font = ImageFont.truetype(font_manager.findfont("DejaVu Sans"), 48)
+    for index, (image, (_, title)) in enumerate(zip(images, panels)):
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, w, 99), fill="white")
+        draw.text((w / 2, 36), f"({chr(97 + index)}) {title}",
+                  anchor="mm", font=font, fill="black")
+        x = pad + (index % 2) * (w + gap)
+        y = pad + (index // 2) * (h + gap)
+        canvas.paste(image, (x, y))
+        ImageDraw.Draw(canvas).rectangle((x, y, x + w - 1, y + h - 1),
+                                        outline="#AAAAAA", width=2)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.init()  # PDF export needs the JPEG encoder as well as the PNG plugin.
+    canvas.save(out_path.with_suffix(".png"), dpi=(320, 320))
+    canvas.save(out_path.with_suffix(".pdf"), resolution=320)
+
+
+
+
 def write_stats(results: list[KMResult], out_path: Path) -> None:
     rows = [
         {
@@ -906,6 +1017,7 @@ def process_dataset(
     output_root: Path,
     time_unit: str,
     annotate_hr: bool,
+    result_store: dict[str, dict[str, KMResult]] | None = None,
 ) -> bool:
     print(f"[DATASET] {study_token}")
     runs = collect_runs(experiment_dir, layer_dir, study_token)
@@ -931,6 +1043,8 @@ def process_dataset(
         archive_path(old_png)
     for result in results:
         plot_per_model(result, per_model_dir, time_unit=time_unit, annotate_hr=annotate_hr)
+        if result_store is not None:
+            result_store.setdefault(result.model, {})[study_token] = result
 
     grid_title = f"{test_dir} / {study_token}"
     plot_all_models(results, out_dir / "all_models", title=grid_title, time_unit=time_unit, annotate_hr=annotate_hr)
@@ -968,6 +1082,7 @@ def main() -> None:
 
     ok_tokens: list[str] = []
     failed_tokens: list[str] = []
+    results_by_model: dict[str, dict[str, KMResult]] = {}
     for study_token in study_tokens:
         try:
             ok = process_dataset(
@@ -978,6 +1093,7 @@ def main() -> None:
                 output_root=args.output_root,
                 time_unit=args.time_unit,
                 annotate_hr=args.annotate_hr,
+                result_store=results_by_model,
             )
         except Exception as exc:  # 单数据集失败不中断整轮，保证矩阵与汇总仍会写出
             import traceback
@@ -991,6 +1107,32 @@ def main() -> None:
     if failed_tokens:
         print(f"[WARN] skipped datasets: {', '.join(failed_tokens)}")
     write_experiment_matrix(args.test_dir, args.output_root, ok_tokens)
+    by_model_dir = args.output_root / args.test_dir / "by_model"
+    model_types = {
+        model: next((item.model_type for item_map in results_by_model.values()
+                     for item in item_map.values() if item.model == model), "Other")
+        for model in results_by_model
+    }
+    for model in sorted(results_by_model, key=lambda name: model_sort_key(model_types[name], name)):
+        if not is_main_model(model) and model not in {"hgcn", "survpath", "survpgc_f"}:
+            continue
+        plot_model_cohort_mosaic(
+            model,
+            model_types[model],
+            results_by_model[model],
+            ok_tokens,
+            by_model_dir / model_file_stem(model),
+            time_unit=args.time_unit,
+            annotate_hr=args.annotate_hr,
+        )
+    print(f"[OK] by-model figures: {by_model_dir}")
+    if all((by_model_dir / f"{stem}.png").is_file()
+           for stem in ("hgcn", "survpath", "survpgc_f", "Mosaic-Surv_Ours")):
+        composite_path = args.output_root / args.test_dir / "Fig2_KM_Four_Models_2x2"
+        plot_four_model_composite(by_model_dir, composite_path)
+        print(f"[OK] four-model composite: {composite_path}.png / .pdf")
+    else:
+        print("[WARN] Four-model KM composite skipped: one or more model panels are missing")
     print(f"[DONE] {args.test_dir}: {len(ok_tokens)}/{len(study_tokens)} datasets")
 
 

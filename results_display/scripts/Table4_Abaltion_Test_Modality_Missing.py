@@ -6,10 +6,10 @@ A 组按 A1 读出头（mosaic_surv / _single_enum / _multi）和 A2 训练增�
 mosaic_surv 作同批次参照，共五个不同模型。本子实验采用 Table2 式的缺失模态
 评测（EVAL_MODALITIES=all + MISSING_MODE=model_gen：每个模型只训一次
 三模态，推理期生成缺失模态并跑 7 个子集 eval）。协议与 Table2 对齐
-（L0 / gene_raw / uni_v1），主模型同批次重跑作参照。
+（L0 / cell_norm / uni_v1），主模型同批次重跑作参照。
 
 Default input:
-    results/Table4_Abaltion_Test/_Modality_Missing/{study}__L0__gene_raw__uni_v1/
+    results/Table4_Abaltion_Test/_Modality_Missing/{study}__L0__cell_norm__uni_v1/
         {model}/eval_subsets/{P,C,G,PC,PG,CG,PCG}/test_result.csv
         （PCG 回退 {model}/test_result.csv）
 
@@ -50,9 +50,17 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from model_names import display_name
+from archive_utils import read_fold_cindex
 
 GROUP_DIR = "Table4_Abaltion_Test/_Modality_Missing"
 DISPLAY_DIR = "Table4_Abaltion_Test/_Modality_Missing"
+PCG_SELECTION_GROUP_DIR = "Table4_Abaltion_Test/_Cindex_Main_pcg_select_v2"
+PCG_SELECTION_MODELS = {
+    "mosaic_surv_single_enum",
+    "mosaic_surv_multi",
+    "mosaic_surv_twostage",
+    "mosaic_surv_frozen",
+}
 
 STUDY_SPECS = [
     ("BRCA", "tcga_brca"),
@@ -65,17 +73,18 @@ STUDY_SPECS = [
     ("LUSC", "tcga_lusc"),
 ]
 
-# A1 读出头、A2 训练增强，各自与主模型组成一张单因素对照表；顺序即表格行序。
+# A1 读出头、A2 训练增强，各自与主模型组成一张单因素对照表；顺序即表格行序
+# （统一命名：变体在前、主模型 MOSAIC-Surv 最后）。
 A_GROUPS = {
     "A1_head": [
-        "mosaic_surv",
         "mosaic_surv_single_enum",
         "mosaic_surv_multi",
+        "mosaic_surv",
     ],
     "A2_augmentation": [
-        "mosaic_surv",
         "mosaic_surv_noenum",
         "mosaic_surv_nodropout",
+        "mosaic_surv",
     ],
 }
 ALL_MODELS = list(dict.fromkeys(
@@ -89,12 +98,22 @@ GROUP_TITLES = {
 
 SUBSETS = ["P", "C", "G", "PC", "PG", "CG", "PCG"]
 
+# 表/图标签统一命名：主模型 MOSAIC-Surv、变体 MOSAIC-Surv w/ X。
+def ablation_label(model: str) -> str:
+    name = display_name(model)
+    if name == "Mosaic-Surv (Ours)":
+        return "MOSAIC-Surv"
+    if name.startswith("Mosaic-Surv "):
+        return "MOSAIC-Surv" + name[len("Mosaic-Surv"):]
+    return name
+
+
 MODEL_COLORS = {
-    "Mosaic-Surv (Ours)": "#d62728",
-    "Mosaic-Surv w/ Single Head + Enumeration": "#2ca02c",
-    "Mosaic-Surv w/o Pattern Enumeration": "#ff7f0e",
-    "Mosaic-Surv w/o Train-Time Modality Dropout": "#8c564b",
-    "Mosaic-Surv w/ Multi-Head": "#9467bd",
+    "MOSAIC-Surv": "#d62728",
+    "MOSAIC-Surv w/ Single Head + Enumeration": "#2ca02c",
+    "MOSAIC-Surv w/o Pattern Enumeration": "#ff7f0e",
+    "MOSAIC-Surv w/o Train-Time Modality Dropout": "#8c564b",
+    "MOSAIC-Surv w/ Multi-Head": "#9467bd",
 }
 MODEL_COLOR_FALLBACK = "#17becf"
 
@@ -113,19 +132,9 @@ def mean_std(values: list[float]) -> tuple[float, float] | None:
 
 def load_cindex_stats(csv_path: Path) -> tuple[float, float] | None:
     try:
-        with csv_path.open(newline="", encoding="utf-8") as handle:
-            reader = csv.DictReader(handle)
-            values: list[float] = []
-            for row in reader:
-                raw = row.get("test_cindex", "")
-                if raw in ("", None):
-                    continue
-                try:
-                    values.append(float(raw))
-                except ValueError:
-                    continue
+        values = list(read_fold_cindex(csv_path).values())
     except Exception as exc:
-        print(f"[WARN] Cannot read {csv_path}: {exc}")
+        print(f"[WARN] Invalid fold result {csv_path}: {exc}; writing '-'")
         return None
     return mean_std(values)
 
@@ -161,44 +170,46 @@ def subset_csv_path(model_dir: Path, subset: str) -> Path | None:
     return None
 
 
-def collect_group(results_root: Path, group_dir: str = GROUP_DIR) -> dict[str, dict[str, dict[str, str]]]:
+def collect_group(results_root: Path, group_dir: str = GROUP_DIR, raw_folds: dict | None = None) -> dict[str, dict[str, dict[str, str]]]:
     """study -> subset -> model -> 'mean ± std' 文本。"""
     results_dir = results_root / group_dir
+    study_to_tables: dict[str, dict[str, dict[str, str]]] = {
+        study: {subset: {ablation_label(model): "-" for model in ALL_MODELS} for subset in SUBSETS}
+        for _, study in STUDY_SPECS
+    }
     if not results_dir.is_dir():
-        print(f"[WARN] Missing results directory: {results_dir} (training not started?)")
-        return {study: {subset: {display_name(model): "-" for model in ALL_MODELS} for subset in SUBSETS} for _, study in STUDY_SPECS}
+        print(f"[WARN] Missing results directory: {results_dir} (training not started?); writing '-'")
+        return study_to_tables
 
-    study_to_tables: dict[str, dict[str, dict[str, str]]] = {}
     for _, study in STUDY_SPECS:
-        run_dirs = sorted(results_dir.glob(f"{study}__*"))
-        table: dict[str, dict[str, str]] = {}
-        if not run_dirs:
-            print(f"[WARN] Missing run dir for {study}")
-            study_to_tables[study] = table
+        run_dirs = sorted(path for path in results_dir.glob(f"{study}__*") if path.is_dir())
+        if len(run_dirs) != 1:
+            if not run_dirs:
+                print(f"[WARN] Missing run dir for {study}; writing '-'")
+            else:
+                print(f"[WARN] Multiple run dirs for {study}: {[path.name for path in run_dirs]}; writing '-' for this study")
             continue
-        if len(run_dirs) > 1:
-            print(
-                f"[WARN] Multiple run dirs for {study}: "
-                f"{[path.name for path in run_dirs]}; using {run_dirs[0].name}"
-            )
         run_dir = run_dirs[0]
         for model in ALL_MODELS:
-            model_dir = run_dir / model
+            if group_dir == GROUP_DIR and model in PCG_SELECTION_MODELS:
+                model_dir = (
+                    results_root / PCG_SELECTION_GROUP_DIR
+                    / f"{study}__cell_norm__uni_v1" / model
+                )
+            else:
+                model_dir = run_dir / model
             if not model_dir.is_dir():
-                print(f"[WARN] Missing model directory: {model_dir}")
-                for subset in SUBSETS:
-                    table.setdefault(subset, {})[display_name(model)] = "-"
+                print(f"[WARN] Missing model directory: {model_dir}; writing '-'")
                 continue
             for subset in SUBSETS:
                 csv_path = subset_csv_path(model_dir, subset)
                 if csv_path is None:
-                    print(f"[WARN] Missing {study} {model} {subset}")
-                    table.setdefault(subset, {})[display_name(model)] = "-"
+                    print(f"[WARN] Missing {study} {model} {subset}; writing '-'")
                     continue
-                table.setdefault(subset, {})[display_name(model)] = format_mean_std(
-                    load_cindex_stats(csv_path)
-                )
-        study_to_tables[study] = table
+                stats = load_cindex_stats(csv_path)
+                study_to_tables[study][subset][ablation_label(model)] = format_mean_std(stats)
+                if raw_folds is not None and stats is not None:
+                    raw_folds.setdefault(study, {}).setdefault(ablation_label(model), {})[subset] = read_fold_cindex(csv_path)
     return study_to_tables
 
 
@@ -210,7 +221,7 @@ def write_summary_table(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_paths: list[Path] = []
     for group_key, group_models in A_GROUPS.items():
-        model_labels = [display_name(model) for model in group_models]
+        model_labels = [ablation_label(model) for model in group_models]
         rows: list[list[str]] = []
         for subset in SUBSETS:
             for model in model_labels:
@@ -222,9 +233,7 @@ def write_summary_table(
                     if parsed is not None:
                         means.append(parsed[0])
                     row.append(text)
-                row.append(
-                    f"{sum(means) / len(means):.4f}" if means else "-"
-                )
+                row.append(f"{sum(means) / len(means):.4f}" if len(means) == len(studies) else "-")
                 rows.append(row)
 
         out_path = out_dir / f"summary_{group_key}_missing.csv"
@@ -238,13 +247,13 @@ def write_summary_table(
 
 
 def write_ranking_figure(
-    study_to_tables: dict[str, dict[str, dict[str, str]]], output_root: Path
+    study_to_tables: dict[str, dict[str, dict[str, str]]], output_root: Path, raw_folds: dict
 ) -> list[Path]:
     out_paths: list[Path] = []
     for group_key, group_models in A_GROUPS.items():
         out_paths.append(
             _write_group_ranking_figure(
-                study_to_tables, output_root, group_key, group_models
+                study_to_tables, output_root, group_key, group_models, raw_folds
             )
         )
     return out_paths
@@ -255,11 +264,14 @@ def _write_group_ranking_figure(
     output_root: Path,
     group_key: str,
     group_models: list[str],
+    raw_folds: dict,
 ) -> Path:
     """与 Table2 构图一致——每 study 一行数据集（当前 7）
     x 8 列（7 个测试子集 + MEAN），每个面板是该单因素组的 C-index 竖条
     （固定顺序）+ 排名数字；主模型第一红框、胜过其余变体均值时蓝框。"""
-    models = [display_name(model) for model in group_models]
+    models = [ablation_label(model) for model in group_models]
+    # 图内条序沿用主模型第一的红框设计（与表格行序解耦）。
+    models = sorted(models, key=lambda label: label != "MOSAIC-Surv")
     figure_subsets = [*SUBSETS, "MEAN"]
     # 行数跟随 STUDY_SPECS（数据集数变化时无需再改这里）；单面板尺寸保持不变。
     fig, axes = plt.subplots(
@@ -281,16 +293,10 @@ def _write_group_ranking_figure(
             if subset == "MEAN":
                 mean_values = {}
                 for model in models:
-                    stats_list = [
-                        parse_mean_std_from_text(table.get(s, {}).get(model, "-"))
-                        for s in SUBSETS
-                    ]
-                    stats_list = [stats for stats in stats_list if stats is not None]
-                    if stats_list:
-                        mean_values[model] = (
-                            sum(mean for mean, _ in stats_list) / len(stats_list),
-                            sum(std for _, std in stats_list) / len(stats_list),
-                        )
+                    folds = raw_folds.get(study, {}).get(model, {})
+                    if all(s in folds for s in SUBSETS):
+                        fold_means = [sum(folds[s][k] for s in SUBSETS) / len(SUBSETS) for k in range(5)]
+                        mean_values[model] = mean_std(fold_means)
                 panel_values = mean_values
             else:
                 panel_values = {}
@@ -308,14 +314,14 @@ def _write_group_ranking_figure(
             ranked = sorted(available, key=lambda item: (-item[1][0], item[0]))
             ranks = {model: rank for rank, (model, _) in enumerate(ranked, start=1)}
 
-            ours_stats = panel_values.get("Mosaic-Surv (Ours)")
+            ours_stats = panel_values.get("MOSAIC-Surv")
             variant_means = [
                 stats[0]
                 for model, stats in panel_values.items()
-                if model != "Mosaic-Surv (Ours)"
+                if model != "MOSAIC-Surv"
             ]
             frame_color = None
-            if ours_stats is not None and ranks.get("Mosaic-Surv (Ours)") == 1:
+            if ours_stats is not None and ranks.get("MOSAIC-Surv") == 1:
                 frame_color = "#d62728"
             elif (
                 ours_stats is not None
@@ -466,12 +472,12 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    raw_folds: dict = {}
+    study_to_tables = collect_group(args.results_root, args.group_dir, raw_folds)
     if args.clean_legacy:
         clean_legacy_outputs(args.output_root, assume_yes=args.yes)
-
-    study_to_tables = collect_group(args.results_root, args.group_dir)
     write_summary_table(study_to_tables, args.output_root)
-    write_ranking_figure(study_to_tables, args.output_root)
+    write_ranking_figure(study_to_tables, args.output_root, raw_folds)
     print("Done.")
 
 

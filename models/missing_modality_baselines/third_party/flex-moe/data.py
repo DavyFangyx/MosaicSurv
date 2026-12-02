@@ -86,7 +86,7 @@ def load_and_preprocess_survpgc_data(args, modality_dict):
     train_ids, valid_ids, test_ids = _load_split_csv(_resolve_split_csv_path(args))
 
     wsi_root = workspace_root / "P" / "uni_v1"
-    gene_root = workspace_root / "G" / "scFoundation_embedding_gene_raw"
+    gene_root = workspace_root / "G" / "scFoundation_embedding_cell_norm"
     clinic_root = workspace_root / "C" / "L4"
 
     data_dict = {}

@@ -17,6 +17,8 @@ from typing import Iterable
 
 
 BASE_ROOT = Path("/data/lizhe/Medteam_projects")
+# 非肾癌 TCGA 原始数据位于 L40 本机 /data1/MedAI；肾癌与 CPTAC 位于 /data/lizhe/Medteam_projects
+NEW_ROOT = Path("/data1/MedAI")
 OUTPUT_ROOT = Path(__file__).resolve().parents[1]
 CACHE_ROOT = OUTPUT_ROOT.parent / "dataset_deployment" / "mappings"
 # 患者 ID 统一模式：TCGA 条码（TCGA-XX-XXXX）或 CPTAC 队列编号（如 01BR001 / 20CO012）。
@@ -53,49 +55,50 @@ class DatasetConfig:
 DATASETS = [
     DatasetConfig(
         name="TCGA_LIHC",
-        root=BASE_ROOT / "TCGA_LIHC",
-        gene_root=BASE_ROOT / "TCGA_LIHC" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "TCGA_LIHC" / "WSI",
+        root=NEW_ROOT / "TCGA" / "TCGA_LIHC",
+        gene_root=NEW_ROOT / "TCGA" / "TCGA_LIHC" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "TCGA" / "TCGA_LIHC" / "WSI",
         clinic_files=(
-            BASE_ROOT / "TCGA_LIHC" / "clinical" / "clinical.cart.2026-06-01.json",
-            BASE_ROOT / "TCGA_LIHC" / "clinical.cart.2026-03-26.json",
+            NEW_ROOT / "TCGA" / "TCGA_LIHC" / "clinical" / "clinical.cart.2026-06-01.json",
+            NEW_ROOT / "TCGA" / "TCGA_LIHC" / "clinical.cart.2026-03-26.json",
         ),
-        case_dirs=(BASE_ROOT / "TCGA_LIHC" / "clinical", BASE_ROOT / "TCGA_LIHC"),
-        rna_manifest=BASE_ROOT / "TCGA_LIHC" / "gdc_manifest.2026-06-10.160348_rna.txt",
+        case_dirs=(NEW_ROOT / "TCGA" / "TCGA_LIHC" / "clinical", NEW_ROOT / "TCGA" / "TCGA_LIHC"),
+        rna_manifest=NEW_ROOT / "TCGA" / "TCGA_LIHC" / "gdc_manifest.2026-06-10.160348_rna.txt",
     ),
     DatasetConfig(
         name="TCGA-BRCA",
-        root=BASE_ROOT / "TCGA-BRCA",
-        gene_root=BASE_ROOT / "TCGA-BRCA" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "TCGA-BRCA" / "WSI",
+        root=NEW_ROOT / "TCGA" / "TCGA-BRCA",
+        gene_root=NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "TCGA" / "TCGA-BRCA" / "WSI",
         clinic_files=(
-            BASE_ROOT / "TCGA-BRCA" / "Bulk_RNA_case" / "clinical.cart.2026-06-29.json",
-            BASE_ROOT / "TCGA-BRCA" / "WSI_case" / "clinical.cart.2026-06-29.json",
-            BASE_ROOT / "TCGA-BRCA" / "Mutation_case" / "clinical.cart.2026-06-29.json",
-            BASE_ROOT / "TCGA-BRCA" / "Mythylation_case" / "clinical.cart.2026-06-29.json",
-            BASE_ROOT / "TCGA-BRCA" / "RPPA_case" / "clinical.cart.2026-06-29.json",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Bulk_RNA_case" / "clinical.cart.2026-06-29.json",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "WSI_case" / "clinical.cart.2026-06-29.json",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Mutation_case" / "clinical.cart.2026-06-29.json",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Mythylation_case" / "clinical.cart.2026-06-29.json",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "RPPA_case" / "clinical.cart.2026-06-29.json",
         ),
         case_dirs=(
-            BASE_ROOT / "TCGA-BRCA" / "Bulk_RNA_case",
-            BASE_ROOT / "TCGA-BRCA" / "WSI_case",
-            BASE_ROOT / "TCGA-BRCA" / "Mutation_case",
-            BASE_ROOT / "TCGA-BRCA" / "Mythylation_case",
-            BASE_ROOT / "TCGA-BRCA" / "RPPA_case",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Bulk_RNA_case",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "WSI_case",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Mutation_case",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "Mythylation_case",
+            NEW_ROOT / "TCGA" / "TCGA-BRCA" / "RPPA_case",
         ),
     ),
     DatasetConfig(
         name="TCGA-COAD",
-        root=BASE_ROOT / "TCGA-COAD",
-        gene_root=BASE_ROOT / "TCGA-COAD" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "TCGA-COAD" / "WSI",
-        clinic_files=(BASE_ROOT / "TCGA-COAD" / "Bulk_RNA_cases" / "clinical.cart.2026-06-18.json",),
+        root=NEW_ROOT / "TCGA" / "TCGA-COAD",
+        gene_root=NEW_ROOT / "TCGA" / "TCGA-COAD" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "TCGA" / "TCGA-COAD" / "WSI",
+        clinic_files=(NEW_ROOT / "TCGA" / "TCGA-COAD" / "Bulk_RNA_cases" / "clinical.cart.2026-06-18.json",),
         case_dirs=(
-            BASE_ROOT / "TCGA-COAD" / "Bulk_RNA_cases",
-            BASE_ROOT / "TCGA-COAD" / "WSI_cases",
+            NEW_ROOT / "TCGA" / "TCGA-COAD" / "Bulk_RNA_cases",
+            NEW_ROOT / "TCGA" / "TCGA-COAD" / "WSI_cases",
         ),
     ),
     DatasetConfig(
         name="TCGA-PRAD",
+        skip_reason="非主线 7 癌种（BRCA/COAD/KIRC/KIRP/LIHC/LUAD/LUSC），不再统计",
         root=BASE_ROOT / "TCGA-PRAD",
         gene_root=BASE_ROOT / "TCGA-PRAD" / "Bulk_RNA",
         wsi_root=BASE_ROOT / "TCGA-PRAD" / "WSI",
@@ -110,20 +113,22 @@ DATASETS = [
     ),
     DatasetConfig(
         name="TCGA-READ",
-        root=BASE_ROOT / "TCGA-READ",
-        gene_root=BASE_ROOT / "TCGA-READ" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "TCGA-READ" / "WSI",
+        skip_reason="非主线 7 癌种（BRCA/COAD/KIRC/KIRP/LIHC/LUAD/LUSC），不再统计",
+        root=NEW_ROOT / "TCGA" / "TCGA-READ",
+        gene_root=NEW_ROOT / "TCGA" / "TCGA-READ" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "TCGA" / "TCGA-READ" / "WSI",
         clinic_files=(
-            BASE_ROOT / "TCGA-READ" / "Bulk_RNA_cases" / "clinical.cart.2026-06-21.json",
-            BASE_ROOT / "TCGA-READ" / "WSI_cases" / "clinical.cart.2026-06-21.json",
+            NEW_ROOT / "TCGA" / "TCGA-READ" / "Bulk_RNA_cases" / "clinical.cart.2026-06-21.json",
+            NEW_ROOT / "TCGA" / "TCGA-READ" / "WSI_cases" / "clinical.cart.2026-06-21.json",
         ),
         case_dirs=(
-            BASE_ROOT / "TCGA-READ" / "Bulk_RNA_cases",
-            BASE_ROOT / "TCGA-READ" / "WSI_cases",
+            NEW_ROOT / "TCGA" / "TCGA-READ" / "Bulk_RNA_cases",
+            NEW_ROOT / "TCGA" / "TCGA-READ" / "WSI_cases",
         ),
     ),
     DatasetConfig(
         name="TCGA-STAD",
+        skip_reason="非主线 7 癌种（BRCA/COAD/KIRC/KIRP/LIHC/LUAD/LUSC），不再统计",
         root=BASE_ROOT / "TCGA-STAD",
         gene_root=BASE_ROOT / "TCGA-STAD" / "Bulk_RNA",
         wsi_root=BASE_ROOT / "TCGA-STAD" / "WSI",
@@ -158,6 +163,7 @@ DATASETS = [
     ),
     DatasetConfig(
         name="TCGA-KICH",
+        skip_reason="非主线 7 癌种（BRCA/COAD/KIRC/KIRP/LIHC/LUAD/LUSC），不再统计",
         root=BASE_ROOT / "kindey_cancer_TCGA",
         gene_root=BASE_ROOT / "kindey_cancer_TCGA" / "Bulk_RNA",
         wsi_root=BASE_ROOT / "kindey_cancer_TCGA" / "WSI",
@@ -168,23 +174,23 @@ DATASETS = [
     ),
     DatasetConfig(
         name="TCGA-LUAD",
-        root=BASE_ROOT / "Lung",
-        gene_root=BASE_ROOT / "Lung" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "Lung" / "WSI",
-        clinic_files=(BASE_ROOT / "Lung" / "clinical" / "clinical.cart.2026-06-01.json",),
-        case_dirs=(BASE_ROOT / "Lung" / "clinical",),
+        root=NEW_ROOT / "Lung",
+        gene_root=NEW_ROOT / "Lung" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "Lung" / "WSI",
+        clinic_files=(NEW_ROOT / "Lung" / "clinical" / "clinical.cart.2026-06-01.json",),
+        case_dirs=(NEW_ROOT / "Lung" / "clinical",),
         project_filter=("TCGA-LUAD",),
-        rna_manifest=BASE_ROOT / "Lung" / "gdc_manifest.2026-06-10.161746_rna.txt",
+        rna_manifest=NEW_ROOT / "Lung" / "gdc_manifest.2026-06-10.161746_rna.txt",
     ),
     DatasetConfig(
         name="TCGA-LUSC",
-        root=BASE_ROOT / "Lung",
-        gene_root=BASE_ROOT / "Lung" / "Bulk_RNA",
-        wsi_root=BASE_ROOT / "Lung" / "WSI",
-        clinic_files=(BASE_ROOT / "Lung" / "clinical" / "clinical.cart.2026-06-01.json",),
-        case_dirs=(BASE_ROOT / "Lung" / "clinical",),
+        root=NEW_ROOT / "Lung",
+        gene_root=NEW_ROOT / "Lung" / "Bulk_RNA",
+        wsi_root=NEW_ROOT / "Lung" / "WSI",
+        clinic_files=(NEW_ROOT / "Lung" / "clinical" / "clinical.cart.2026-06-01.json",),
+        case_dirs=(NEW_ROOT / "Lung" / "clinical",),
         project_filter=("TCGA-LUSC",),
-        rna_manifest=BASE_ROOT / "Lung" / "gdc_manifest.2026-06-10.161746_rna.txt",
+        rna_manifest=NEW_ROOT / "Lung" / "gdc_manifest.2026-06-10.161746_rna.txt",
     ),
     DatasetConfig(
         name="CPTAC-COAD",
@@ -530,6 +536,111 @@ def process_dataset(config: DatasetConfig, allow_gdc_api: bool) -> list[dict[str
     return summary_rows
 
 
+# 工作区口径：display -> (study, 队列来源)。队列来源 eve3=datasets_csv/eve3_metadata（7 主线，
+# 含生存过滤），meta=datasets_csv/metadata（KICH/PRAD/READ/STAD/CPTAC）。
+WORKSPACE_STUDY_OF = {
+    "TCGA-BRCA": ("tcga_brca", "eve3"), "TCGA-COAD": ("tcga_coad", "eve3"),
+    "TCGA-KIRC": ("tcga_kirc", "eve3"), "TCGA-KIRP": ("tcga_kirp", "eve3"),
+    "TCGA_LIHC": ("tcga_lihc", "eve3"), "TCGA-LUAD": ("tcga_luad", "eve3"),
+    "TCGA-LUSC": ("tcga_lusc", "eve3"), "TCGA-KICH": ("tcga_kich", "meta"),
+    "TCGA-PRAD": ("tcga_prad", "meta"), "TCGA-READ": ("tcga_read", "meta"),
+    "TCGA-STAD": ("tcga_stad", "meta"), "CPTAC-BRCA": ("cptac_brca", "meta"),
+    "CPTAC-COAD": ("cptac_coad", "meta"),
+}
+REPO_ROOT = OUTPUT_ROOT.parent
+
+
+def process_dataset_workspace(display: str) -> list[dict[str, object]]:
+    """按当前冻结口径生成统计：队列 × 工作区实际特征文件。"""
+    study, cohort_src = WORKSPACE_STUDY_OF[display]
+    if cohort_src == "eve3":
+        meta_path = REPO_ROOT / "datasets_csv" / "eve3_metadata" / f"{study}.csv"
+    else:
+        meta_path = REPO_ROOT / "datasets_csv" / "metadata" / f"{study}.csv"
+    with meta_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        meta_rows = list(csv.DictReader(handle))
+    seen: dict[str, dict[str, str]] = {}
+    for row in meta_rows:
+        cid = row.get("case_id") or row.get("submitter_id")
+        if cid and cid not in seen:
+            seen[cid] = row
+
+    ws = REPO_ROOT / "SurvPGC_Workspace" / study
+    p_files = {p.name for p in (ws / "P" / "uni_v1").iterdir()} if (ws / "P" / "uni_v1").is_dir() else set()
+    g_files = {p.name for p in (ws / "G" / "scFoundation_embedding_cell_norm").iterdir()} if (ws / "G" / "scFoundation_embedding_cell_norm").is_dir() else set()
+    c_files = {p.name for p in (ws / "C" / "L0").iterdir()} if (ws / "C" / "L0").is_dir() else set()
+
+    patient_rows: list[dict[str, object]] = []
+    grouped: dict[str, list[dict[str, object]]] = {code: [] for code, *_ in CATEGORIES}
+    for patient_id in seen:
+        has_p = any(f.startswith(patient_id + "-") or f.startswith(patient_id + "__") for f in p_files)
+        has_c = f"{patient_id}.pt" in c_files
+        has_g = f"{patient_id}.pt" in g_files
+        code, label = classify(has_p, has_c, has_g)
+        row = {
+            "submitter_id": patient_id,
+            "case_uuid": "",
+            "has_P": int(has_p),
+            "has_C": int(has_c),
+            "has_G": int(has_g),
+            "class_code": code,
+            "缺失类型": label,
+        }
+        patient_rows.append(row)
+        grouped[code].append({"submitter_id": patient_id, "case_uuid": ""})
+
+    out_dir = OUTPUT_ROOT / display
+    out_dir.mkdir(parents=True, exist_ok=True)
+    write_csv(
+        out_dir / f"{display}_patients.csv",
+        ["submitter_id", "case_uuid", "has_P", "has_C", "has_G", "class_code", "缺失类型"],
+        patient_rows,
+    )
+    for code, _label, *_ in CATEGORIES:
+        write_csv(out_dir / f"{display}_{code}.csv", ["submitter_id", "case_uuid"], grouped[code])
+
+    total = len(patient_rows)
+    summary_rows: list[dict[str, object]] = []
+    for code, label, *_ in CATEGORIES:
+        count = len(grouped[code])
+        ratio = count / total if total else 0.0
+        summary_rows.append({
+            "dataset": display,
+            "class_code": code,
+            "缺失类型": label,
+            "样本数": count,
+            "占比": f"{ratio:.2%}",
+            "ratio": f"{ratio:.6f}",
+            "分母": total,
+        })
+    return summary_rows
+
+
+def process_dataset_workspace_all(selected: set[str]) -> tuple[list[dict[str, object]], set[str]]:
+    summary_rows: list[dict[str, object]] = []
+    processed: set[str] = set()
+    for display in WORKSPACE_STUDY_OF:
+        if selected and display not in selected:
+            continue
+        print(f"[INFO] Processing {display} (workspace)", file=sys.stderr)
+        summary_rows.extend(process_dataset_workspace(display))
+        processed.add(display)
+    summary_path = OUTPUT_ROOT / "汇总.csv"
+    if selected and summary_path.exists():
+        existing_rows: list[dict[str, object]] = []
+        with summary_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row.get("dataset") not in processed:
+                    existing_rows.append(row)
+        summary_rows = existing_rows + summary_rows
+    write_csv(
+        summary_path,
+        ["dataset", "class_code", "缺失类型", "样本数", "占比", "ratio", "分母"],
+        summary_rows,
+    )
+    return summary_rows, processed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -550,6 +661,15 @@ def main() -> int:
         default=[],
         help="Only process the named dataset(s), e.g. --dataset TCGA-LUAD. Repeatable, or comma-separated.",
     )
+    parser.add_argument(
+        "--source",
+        choices=["workspace", "raw"],
+        default="workspace",
+        help=(
+            "workspace（默认）：按当前冻结口径（eve3_metadata/metadata 队列 × "
+            "SurvPGC_Workspace 实际特征文件）生成；raw：从原始数据目录独立扫描核对。"
+        ),
+    )
     args = parser.parse_args()
 
     selected: set[str] = set()
@@ -558,6 +678,10 @@ def main() -> int:
             name = name.strip()
             if name:
                 selected.add(name)
+
+    if args.source == "workspace":
+        process_dataset_workspace_all(selected)
+        return 0
 
     summary_rows: list[dict[str, object]] = []
     processed_names: set[str] = set()

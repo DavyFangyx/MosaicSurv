@@ -88,8 +88,7 @@ CLINIC_EXPERIMENT="L4"
 # scFoundation_embedding_cell_norm
 # scFoundation_embedding_cell_raw
 # scFoundation_embedding_gene_norm
-# scFoundation_embedding_gene_raw
-GENE_EXPERIMENT="scFoundation_embedding_gene_raw"
+GENE_EXPERIMENT="scFoundation_embedding_cell_norm"
 # WSI 特征目录
 WSI_EXPERIMENT="uni_v1"
 

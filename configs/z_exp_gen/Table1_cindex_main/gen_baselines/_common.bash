@@ -59,9 +59,6 @@ generate_full_model_val_configs() {
         scFoundation_embedding_gene_norm)
             gene_tag="gene_norm"
             ;;
-        scFoundation_embedding_gene_raw)
-            gene_tag="gene_raw"
-            ;;
         *)
             gene_tag="$gene_experiment"
             ;;
@@ -213,6 +210,13 @@ EOF
         fi
         seq=$((seq + 1))
 
+        # hgcn 与 Table2/Table3 统一 20 轮（defaults.conf 的 MAX_EPOCHS=12 不再适用）
+        extra_lines=""
+        case "$preset" in
+            hgcn)
+                extra_lines="MAX_EPOCHS=20"
+                ;;
+        esac
         fname=$(printf "%s__%03d__%s__%s.conf" "$file_prefix" "$seq" "$modality_tag" "$preset")
         target="$out_dir/$fname"
         create_conf "$target" "$(cat <<EOF
@@ -224,6 +228,7 @@ CLINIC_EXPERIMENT=$clinic_experiment
 GENE_EXPERIMENT=$gene_experiment
 WSI_EXPERIMENT=$wsi_experiment
 BATCH_SIZE=$batch_size
+$extra_lines
 EOF
 )"
     done

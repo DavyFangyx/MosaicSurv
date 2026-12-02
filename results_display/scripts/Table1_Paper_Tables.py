@@ -12,6 +12,11 @@ Organization (7 cohorts: BRCA/COAD/KIRC/KIRP/LIHC/LUAD/LUSC):
     AppendixS3_AUC5y_Matrix.csv    5y td-AUC full matrix (mean±std); a cohort
                                    with too few 5y events falls back to 3y AUC
                                    (column annotated "(3y)")
+    Appendix cohort cells summarize valid folds as mean±SD (n=k/5), ddof=0.
+    IBS requires follow-up covering 1–60 months; AUC requires landmark follow-up
+    and at least one event by the landmark and one later control; few events
+    imply high variability. Cross-cohort Mean
+    equally averages the seven cohort means, each computed over valid folds.
 
 Data sources (nothing intermediate is written into the display folders):
   - baselines: results/Table1_Cindex_Main/<test-dir>/ (c-index from
@@ -69,6 +74,7 @@ from table1_ibs_auc_utils import (
     mean_std,
     survival_columns_from_logits,
 )
+from utils.survival_metrics import landmark_has_cases_controls
 from model_names import FORMAL_NAMES, MAIN_MODEL
 
 # 7-cohort scope（主线：原 5 cohort + LUAD/LUSC）
@@ -87,7 +93,7 @@ REF_MODEL = FORMAL_NAMES[MAIN_MODEL]  # "Mosaic-Surv (Ours)"；"p vs Ours" 的�
 OURS_MODEL_DIR_TOKENS = {MAIN_MODEL, "survtri_poe_vae_c_film"}
 
 FALLBACK_AUC_LANDMARK = 36.0  # Appendix S3 fallback for 5y-deficient cohorts
-FALLBACK_MIN_EVENTS = 5
+FALLBACK_MIN_EVENTS = 1
 
 COX_CACHE_CSV = ".cache_table1/cox_ibs_auc_folds.csv"
 
@@ -243,7 +249,7 @@ def recompute_cohort_landmark_folds(
             n_events = int(
                 ((cens[valid] < 1.0) & (times[valid] <= landmark)).sum()
             )
-            if not (test_min <= landmark <= test_max and n_events >= min_events):
+            if not (n_events >= min_events and landmark_has_cases_controls(times[valid], cens[valid], landmark)):
                 model_folds.setdefault(model, {})[fold] = math.nan
                 continue
             survival_columns = survival_columns_from_logits(logits[valid])
@@ -412,6 +418,7 @@ def build_tables(
 
     # ---- Appendix S3: 5y AUC with 3y fallback for deficient cohorts
     fallback_columns: dict[str, float | None] = {}
+    fallback_values: dict[str, dict[str, dict[int, float]]] = {}
     for study in studies:
         cohort_auc60 = [
             metric_mean["auc60"].get((study, model))
@@ -431,6 +438,7 @@ def build_tables(
             FALLBACK_MIN_EVENTS,
             bin_provider,
         )
+        fallback_values[study] = fallback_folds
         for model in models:
             mean, _ = mean_std(list(fallback_folds.get(model, {}).values()))
             metric_mean["auc60"][(study, model)] = mean
@@ -524,13 +532,14 @@ def build_tables(
             row: dict[str, object] = {"Model Type": model_type, "Model": model}
             for display, study in COHORT_DISPLAY:
                 mean = metric_mean[metric].get((study, model))
-                if mean is None:
-                    row[display] = "-"
-                    continue
-                folds = fold_metrics.get((study, model), {})
-                values = [f.get(metric, math.nan) for f in folds.values()]
+                if metric == "auc60" and study in fallback_values:
+                    values = list(fallback_values[study].get(model, {}).values())
+                else:
+                    folds = fold_metrics.get((study, model), {})
+                    values = [f.get(metric, math.nan) for f in folds.values()]
+                count = sum(value is not None and math.isfinite(value) for value in values)
                 _, std = mean_std(values)
-                row[display] = format_mean_std(mean, std)
+                row[display] = f"{format_mean_std(mean, std)} (n={count}/5)"
             row[mean_col] = (
                 f"{mean_of_metric(metric, model):.4f}"
                 if mean_of_metric(metric, model) is not None

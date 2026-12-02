@@ -32,10 +32,14 @@ import argparse
 import copy
 import json
 import os
+import pickle
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
@@ -71,6 +75,9 @@ EVE3_MISSING_MODELS = {
     "mopoe": "mopoe",
 }
 
+INTERNAL_SUBSET_STUDIES = tuple(EVE3_STUDIES)
+INTERNAL_SUBSETS = ("P", "C", "G", "PC", "PG", "CG", "PCG")
+
 
 def load_missing_case_avail(study: str) -> dict[str, dict[str, bool]]:
     """天然缺失患者（有生存数据者）的自然模态可用性，来自 data_tcgal_stats。"""
@@ -100,13 +107,18 @@ def discover_eve3_model_dirs(study: str) -> dict[str, Path]:
     dirs: dict[str, Path] = {}
     base = Path("results/Table2_Baselines")
     for model_key, dir_name in EVE3_MISSING_MODELS.items():
-        candidate = base / f"{study}__L0__gene_raw__uni_v1" / dir_name
+        candidate = base / f"{study}__L0__cell_norm__uni_v1" / dir_name
         if candidate.is_dir():
             dirs[model_key] = candidate
-    for poe_root in sorted(Path("results/Table1_Cindex_Main/L0Test").glob("L0_*_poe_model_val")):
-        candidate = poe_root / f"{study}__L0__cell_norm__uni_v1__mosaic_surv" / "mosaic_surv"
-        if candidate.is_dir():
-            dirs["mosaic_surv"] = candidate
+    token = study.removeprefix("tcga_").upper()
+    candidate = (
+        Path("results/Table1_Cindex_Main/L0Test")
+        / f"L0_{token}_poe_model_val"
+        / f"{study}__L0__cell_norm__uni_v1__mosaic_surv"
+        / "mosaic_surv"
+    )
+    if candidate.is_dir():
+        dirs["mosaic_surv"] = candidate
     return dirs
 
 
@@ -135,7 +147,52 @@ def write_natural_mask_csv(args, fold: int, study: str, eval_cases: list[str],
     return mask_path
 
 
-def process_eve3_model(model_dir: Path, model_key: str, study: str, out_root: Path, folds: list[int]):
+def align_eve3_slide_order(factory_dst, source_label_file: str, target_label_file: str, study: str) -> None:
+    """Align target slide order to source metadata without changing patients."""
+    source_df = pd.read_csv(source_label_file, low_memory=False)
+    target_df = pd.read_csv(target_label_file, low_memory=False)
+
+    def grouped_slides(frame):
+        grouped = {}
+        for case_id, rows in frame.groupby("case_id", sort=False):
+            grouped[str(case_id)] = [str(value) for value in rows["slide_id"].tolist()]
+        return grouped
+
+    source = grouped_slides(source_df)
+    target = grouped_slides(target_df)
+    source_ids = set(source)
+    target_ids = set(target)
+    source_only = sorted(source_ids - target_ids)
+    target_only = sorted(target_ids - source_ids)
+    if source_only:
+        raise ValueError(
+            f"EVE3 {study} patient-set mismatch; source-only={source_only[:5]} "
+            f"({len(source_only)}); refusing deletion/addition"
+        )
+
+    reordered = 0
+    common_ids = source_ids & target_ids
+    for case_id in sorted(common_ids):
+        source_slides = source[case_id]
+        target_slides = target[case_id]
+        if len(source_slides) != len(target_slides) or set(source_slides) != set(target_slides):
+            raise ValueError(
+                f"EVE3 {study} slide-set mismatch for {case_id}; refusing deletion/addition"
+            )
+        if len(set(source_slides)) != len(source_slides) or len(set(target_slides)) != len(target_slides):
+            raise ValueError(f"EVE3 {study} duplicate slide IDs for {case_id}; refusing reorder")
+        if source_slides != target_slides:
+            reordered += 1
+        if case_id not in factory_dst.patient_dict:
+            raise ValueError(f"EVE3 {study} factory missing patient {case_id}; refusing addition")
+        factory_dst.patient_dict[case_id] = list(source_slides)
+    print(
+        f"[EVE3] aligned source slide order for {reordered}/{len(common_ids)} "
+        f"common patients; retained target-only={len(target_only)}: {study}"
+    )
+
+
+def process_eve3_model(model_dir: Path, model_key: str, study: str, out_root: Path, folds: list[int], force: bool = False):
     """EVE3 前向：第 k 折测试集完整患者 ∪ 全部天然缺失患者，按自然 avail 输入。"""
     from utils.core_utils import _build_survival_dataset_factory
 
@@ -143,6 +200,19 @@ def process_eve3_model(model_dir: Path, model_key: str, study: str, out_root: Pa
 
     args_src = build_args_from_cmd_line(model_dir)
     out_dir = out_root / study / model_key
+    if force:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    existing = [
+        path for path in [
+            *(out_dir / f"split_{fold}_results.pkl" for fold in folds),
+            out_dir / "test_result.csv",
+        ]
+        if path.is_file()
+    ]
+    if existing:
+        raise FileExistsError(
+            f"refusing to overwrite existing EVE3 output; use a new out-root or archive first: {existing}"
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     args_dst = copy.deepcopy(args_src)
@@ -156,6 +226,7 @@ def process_eve3_model(model_dir: Path, model_key: str, study: str, out_root: Pa
     factory_dst = _build_survival_dataset_factory(args_dst)
     args_dst.dataset_factory = factory_dst
     args_dst.omic_sizes = factory_dst.omic_sizes
+    align_eve3_slide_order(factory_dst, args_src.label_file, args_dst.label_file, study)
     missing_avail = load_missing_case_avail(study)
     print(f"[EVE3] study={study} model={model_key} missing_patients={len(missing_avail)} folds={folds}")
 
@@ -178,6 +249,159 @@ def process_eve3_model(model_dir: Path, model_key: str, study: str, out_root: Pa
     if metrics["test_cindex"]:
         pd.DataFrame(metrics).to_csv(out_dir / "test_result.csv", index=False)
         print(f"[WRITE] {out_dir / 'test_result.csv'}")
+
+
+def _internal_subset_output_state(model_dir: Path, folds: list[int]) -> str:
+    """Return ``new``/``complete``; refuse to touch partial old output."""
+    from models.missing_modality_baselines.common import subset_summary_path
+    from archive_utils import validate_summary_long
+
+    root = model_dir / "eval_subsets"
+    if not root.exists() or not any(root.rglob("*")):
+        return "new"
+
+    expected = [subset_summary_path(model_dir)]
+    for subset in INTERNAL_SUBSETS:
+        subset_dir = root / subset
+        expected.append(subset_dir / "test_result.csv")
+        expected.extend(subset_dir / f"split_{fold}_results.pkl" for fold in folds)
+    missing = [path for path in expected if not path.is_file()]
+    if missing:
+        raise FileExistsError(
+            "refusing to overwrite partial internal-subset output under "
+            f"{root}; missing {len(missing)} expected file(s), first={missing[0]}"
+        )
+    valid = validate_summary_long(root / "summary_long.csv", INTERNAL_SUBSETS)
+    if set(valid) != set(INTERNAL_SUBSETS):
+        raise FileExistsError(
+            f"refusing to overwrite invalid internal-subset output under {root}"
+        )
+    return "complete"
+
+
+def _official_pcg_rows(model_dir: Path, folds: list[int]) -> dict[int, dict[str, object]]:
+    """Read the official Table1 PCG metrics without recomputing or rewriting them."""
+    from archive_utils import read_fold_cindex
+
+    csv_path = model_dir / "test_result.csv"
+    fold_values = read_fold_cindex(csv_path)
+    frame = pd.read_csv(csv_path, index_col=0)
+    if set(fold_values) != set(folds) or set(frame.index.astype(int)) != set(range(5)):
+        raise ValueError(f"official Table1 PCG result has incomplete folds: {csv_path}")
+    required = {
+        "test_cindex", "test_cindex_ipcw", "test_IBS", "test_iauc",
+        "test_iauc_list", "test_loss", "test_BS",
+    }
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"official Table1 PCG result missing columns {missing}: {csv_path}")
+    rows = {}
+    for fold in folds:
+        row = frame.loc[fold]
+        rows[fold] = {
+            "fold": fold,
+            "subset": "PCG",
+            **{name: row[name] for name in required},
+        }
+    return rows
+
+
+def process_internal_subsets_model(model_dir: Path, study: str, folds: list[int], force: bool = False) -> None:
+    """Evaluate six masked inputs from a Table1 checkpoint, preserving PCG."""
+    from Table1_CoxBreslow_Forward import build_args_from_cmd_line
+    from models.missing_modality_baselines.common import (
+        ALL_EVAL_SUBSETS,
+        subset_result_dir,
+        write_eval_subset_outputs,
+    )
+    from utils.core_utils import (
+        _build_survival_dataset_factory,
+        _get_split_loader,
+        _init_loss_function,
+        _init_model,
+        _load_model_checkpoint,
+        _summary,
+    )
+
+    if force:
+        shutil.rmtree(model_dir / "eval_subsets", ignore_errors=True)
+    if _internal_subset_output_state(model_dir, folds) == "complete":
+        print(f"[SKIP] complete protected eval_subsets: {model_dir}")
+        return
+    if sorted(folds) != list(range(5)):
+        raise ValueError("--internal-subsets requires folds 0,1,2,3,4")
+    if not model_dir.is_dir():
+        raise FileNotFoundError(f"missing Table1 model directory: {model_dir}")
+
+    args = build_args_from_cmd_line(model_dir)
+    if args.study != study:
+        raise ValueError(f"model study {args.study!r} does not match requested {study!r}")
+    temp_results = tempfile.TemporaryDirectory(prefix="survpgc_internal_forward_")
+    # _init_model writes model.txt via args.results_dir; keep that side effect
+    # outside the protected Table1 source tree.
+    args.results_dir = temp_results.name
+    factory = _build_survival_dataset_factory(args)
+    args.dataset_factory = factory
+    args.omic_sizes = factory.omic_sizes
+    pcg_rows = _official_pcg_rows(model_dir, folds)
+    all_rows: list[dict[str, object]] = []
+    saved_results: dict[tuple[str, int], dict] = {}
+
+    for fold in folds:
+        split_csv = pd.read_csv(os.path.join(args.split_dir, f"splits_{fold}.csv"))
+        _, scaler = factory._get_split_from_df(
+            args, split_csv, split_key="train", fold=fold, scaler=None
+        )
+        split_dataset = factory._get_split_from_df(
+            args, split_csv, split_key="test", fold=fold, scaler=scaler
+        )
+        loader = _get_split_loader(
+            args, split_dataset, training=False, testing=False,
+            weighted=False, batch_size=1, disable_cox_batch_override=True,
+        )
+        model = _init_model(args, current_fold=fold)
+        model = _load_model_checkpoint(model, model_dir / f"s_{fold}_checkpoint.pt", args)
+        loss_fn = _init_loss_function(args)
+        survival_train, train_survival_risks = _collect_cox_baseline(
+            args, model, loss_fn, loader, fold)
+        for subset in ALL_EVAL_SUBSETS:
+            if subset == "PCG":
+                all_rows.append(pcg_rows[fold])
+                source_pkl = model_dir / f"split_{fold}_results.pkl"
+                if not source_pkl.is_file():
+                    raise FileNotFoundError(f"missing official Table1 PCG pkl: {source_pkl}")
+                saved_results[(subset, fold)] = pickle.loads(source_pkl.read_bytes())
+                continue
+            args._eval_subset = subset
+            try:
+                results, cindex, cindex_ipcw, bs, ibs, iauc, iauc_list, total_loss, _ = _summary(
+                    args, factory, model, args.modality, loader, loss_fn,
+                    survival_train, train_survival_risks,
+                )
+            finally:
+                args._eval_subset = None
+            all_rows.append({
+                "fold": fold,
+                "subset": subset,
+                "test_cindex": cindex,
+                "test_cindex_ipcw": cindex_ipcw,
+                "test_IBS": ibs,
+                "test_iauc": iauc,
+                "test_iauc_list": iauc_list,
+                "test_loss": total_loss,
+                "test_BS": bs,
+            })
+            saved_results[(subset, fold)] = results
+            print(f"[INTERNAL-SUBSET] study={study} fold={fold} subset={subset} cindex={cindex:.4f} ipcw={cindex_ipcw:.4f} ibs={ibs:.4f} iauc={iauc:.4f}")
+
+    # All folds/subsets completed before any new artifact is written.
+    for (subset, fold), results in saved_results.items():
+        out_dir = subset_result_dir(model_dir, subset)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _save_pkl(str(out_dir / f"split_{fold}_results.pkl"), results)
+    write_eval_subset_outputs(model_dir, all_rows)
+    temp_results.cleanup()
+    print(f"[WRITE] protected internal eval_subsets: {model_dir / 'eval_subsets'}")
 
 
 # 源 study -> 目标 study 的路径重映射规则（锚定已知 token，避免误替换）
@@ -243,6 +467,49 @@ def remap_args_for_target(args, target_study: str):
     return dst
 
 
+def _collect_cox_baseline(args, model, loss_fn, test_loader, fold: int):
+    """收集训练折的 Breslow 基线（times/events/risks + 生存元数据），
+    供 IPCW/IBS/AUC 计算；非 cox 损失返回 (None, None)。"""
+    if getattr(args, "bag_loss", None) != "cox_surv":
+        return None, None
+    from sksurv.util import Surv
+
+    from utils.core_utils import _collect_train_survival_risks
+    from utils.general_utils import _get_split_loader
+
+    # EVE3 的 unified_mask_csv 掩码只覆盖评估患者，训练折改用完整模态
+    train_args = args
+    if getattr(args, "missing_mode", None) == "unified_mask_csv":
+        train_args = copy.copy(args)
+        train_args.missing_mode = "model_gen"
+        train_args.poe_modality_dropout = 0.0
+
+    split_csv = pd.read_csv(os.path.join(args.split_dir, f"splits_{fold}.csv"))
+    train_dataset, _ = train_args.dataset_factory._get_split_from_df(
+        train_args, split_csv, split_key="train", fold=fold, scaler=None)
+    # batch>1 会改变模型输出（验证：840 人中 503 人 risk 与 batch=1 不一致），
+    # 与所有官方评估的 batch=1 口径保持一致
+    train_loader = _get_split_loader(
+        train_args, train_dataset, training=False, testing=False,
+        weighted=False, batch_size=1, disable_cox_batch_override=True,
+    )
+    train_survival_risks = _collect_train_survival_risks(train_args, model, train_loader, loss_fn)
+    cens = np.concatenate([
+        train_loader.dataset.metadata[train_loader.dataset.censorship_var].to_numpy(),
+        test_loader.dataset.metadata[test_loader.dataset.censorship_var].to_numpy(),
+    ])
+    times = np.concatenate([
+        train_loader.dataset.metadata[train_loader.dataset.label_col].to_numpy(),
+        test_loader.dataset.metadata[test_loader.dataset.label_col].to_numpy(),
+    ])
+    # 负时间处理范围：仅从 IPCW/IBS/AUC 的 Breslow 队列（survival_train）中剔除
+    # 时间<0 的行；c-index 在此之前已用完整集合计算，不受影响。
+    # 当前五折划分内仅 BRCA 1 名患者（TCGA-PL-A8LV，-0.23 月，两张切片两行）命中。
+    keep = times >= 0.0
+    survival_train = Surv.from_arrays(event=(1 - cens)[keep].astype(bool), time=times[keep])
+    return survival_train, train_survival_risks
+
+
 def forward_fold(
     args,
     model_dir: Path,
@@ -253,6 +520,7 @@ def forward_fold(
 ):
     """对给定 split 数据集做一次前向并落盘 pkl（与训练管线同格式）。"""
     from utils.core_utils import (
+        _collect_train_survival_risks,
         _init_loss_function,
         _init_model,
         _load_model_checkpoint,
@@ -272,8 +540,11 @@ def forward_fold(
         args, split_dataset, training=False, testing=False,
         weighted=False, batch_size=1, disable_cox_batch_override=True,
     )
+    survival_train, train_survival_risks = _collect_cox_baseline(
+        args, model, loss_fn, loader, fold)
     results, cindex, cindex_ipcw, bs, ibs, iauc, iauc_list, total_loss, _ = _summary(
-        args, args.dataset_factory, model, args.modality, loader, loss_fn, None
+        args, args.dataset_factory, model, args.modality, loader, loss_fn,
+        survival_train, train_survival_risks,
     )
     _save_pkl(str(out_pkl), results)
     out_metrics["test_cindex"].append(cindex)
@@ -283,7 +554,7 @@ def forward_fold(
     out_metrics["test_iauc_list"].append(iauc_list)
     out_metrics["test_loss"].append(total_loss)
     out_metrics["test_BS"].append(bs)
-    print(f"[FOLD {fold}] cindex={cindex:.4f} n={len(results)} -> {out_pkl}")
+    print(f"[FOLD {fold}] cindex={cindex:.4f} ipcw={cindex_ipcw:.4f} ibs={ibs:.4f} iauc={iauc:.4f} n={len(results)} -> {out_pkl}")
 
 
 def process_model_dir(
@@ -378,33 +649,79 @@ def main() -> None:
                         help="EVE3 真实缺失评估：对指定 TCGA study 跑 5 模型混合队列前向")
     parser.add_argument("--eve3-all", action="store_true",
                         help="EVE3 全部 7 个主线 TCGA study")
+    parser.add_argument("--internal-subsets-study", type=str, default=None,
+                        help="从该 TCGA Table1 MosaicSurv checkpoint 评估 P/C/G/PC/PG/CG；PCG 复用官方结果")
+    parser.add_argument("--internal-subsets-all", action="store_true",
+                        help="对 EVE3_STUDIES 的 7 个 TCGA Table1 MosaicSurv checkpoint 评估六个缺失输入")
     parser.add_argument("--out-root", type=Path, default=None,
                         help="EVE1/EVE2 前向必填；EVE3 默认 results/EVE3_Table2_Modality_Missing_Natural")
     parser.add_argument("--gpu", type=int, default=2)
     parser.add_argument("--folds", default="0,1,2,3,4")
+    parser.add_argument("--force-subsets", action="store_true",
+                        help="删除已有 eval_subsets 后重算（补算 IPCW/IBS/AUC）")
+    parser.add_argument("--force-eve3", action="store_true",
+                        help="删除已有 EVE3 输出后重算（补算 IPCW/IBS/AUC）")
     args = parser.parse_args()
 
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     folds = [int(part) for part in args.folds.split(",") if part.strip()]
 
+    if args.internal_subsets_study or args.internal_subsets_all:
+        if sorted(folds) != list(range(5)):
+            raise SystemExit("--internal-subsets requires each fold exactly once: 0,1,2,3,4")
+        studies = (
+            INTERNAL_SUBSET_STUDIES
+            if args.internal_subsets_all
+            else [args.internal_subsets_study]
+        )
+        if args.model_dir is not None and len(studies) != 1:
+            raise SystemExit("--model-dir with --internal-subsets-all is ambiguous; choose one study")
+        failures = []
+        for study in studies:
+            model_dir = args.model_dir
+            if model_dir is None:
+                model_dir = discover_eve3_model_dirs(study).get("mosaic_surv")
+            if model_dir is None:
+                print(f"[FAIL] study={study}: official Table1 mosaic_surv source is missing")
+                failures.append(study)
+                continue
+            try:
+                process_internal_subsets_model(model_dir, study, folds, force=args.force_subsets)
+            except Exception as exc:
+                import traceback
+                print(f"[FAIL] internal subsets study={study}: {exc}")
+                traceback.print_exc()
+                failures.append(study)
+        if failures:
+            raise SystemExit(f"internal subset forward failed for: {', '.join(failures)}")
+        return
+
     if args.eve3_study or args.eve3_all:
+        if sorted(folds) != list(range(5)):
+            raise SystemExit("EVE3 requires each fold exactly once: 0,1,2,3,4")
         studies = EVE3_STUDIES if args.eve3_all else [args.eve3_study]
         out_root = args.out_root or Path("results/EVE3_Table2_Modality_Missing_Natural")
+        failures = []
         for study in studies:
             if args.model_dir is not None:
                 model_dirs = {args.model_dir.name: args.model_dir}
             else:
                 model_dirs = discover_eve3_model_dirs(study)
-                if not model_dirs:
-                    print(f"[SKIP] study={study}: no EVE3 model dirs found")
+                missing_models = (set(EVE3_MISSING_MODELS) | {"mosaic_surv"}) - set(model_dirs)
+                if missing_models:
+                    print(f"[FAIL] study={study}: missing EVE3 models {sorted(missing_models)}")
+                    failures.append(study)
                     continue
             for model_key, model_dir in model_dirs.items():
                 try:
-                    process_eve3_model(model_dir, model_key, study, out_root, folds)
+                    process_eve3_model(model_dir, model_key, study, out_root, folds, force=args.force_eve3)
                 except Exception as exc:
                     import traceback
                     print(f"[FAIL] study={study} model={model_key}: {exc}")
                     traceback.print_exc()
+                    failures.append(f"{study}/{model_key}")
+        if failures:
+            raise SystemExit(f"EVE3 forward failed for: {', '.join(failures)}")
         return
 
     if args.out_root is None:

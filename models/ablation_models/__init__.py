@@ -1,5 +1,6 @@
 # 活跃消融变体（Table4 官方 10 preset，MosaicSurv* 命名）
 from .model_mosaic_surv import MosaicSurv
+from .model_mosaic_surv_event_cox import MosaicSurvEventCox
 from .model_mosaic_surv_noenum import MosaicSurvNoEnum
 from .model_mosaic_surv_kl import MosaicSurvKL
 from .model_mosaic_surv_detached import MosaicSurvDetached
@@ -18,6 +19,7 @@ from .model_B_multi import SurvTriPoEVAE_BMulti
 
 __all__ = [
     "MosaicSurv",
+    "MosaicSurvEventCox",
     "MosaicSurvNoEnum",
     "MosaicSurvKL",
     "MosaicSurvDetached",

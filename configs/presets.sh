@@ -432,7 +432,7 @@ apply_preset() {
                 --batch_size_stage1 "$BATCH_SIZE_STAGE1"
             )
             ;;
-        mosaic_surv|mosaic_surv_noenum|mosaic_surv_kl|mosaic_surv_nojeffreys|mosaic_surv_detached|mosaic_surv_nodropout)
+        mosaic_surv|mosaic_surv_noenum|mosaic_surv_kl|mosaic_surv_nojeffreys|mosaic_surv_detached|mosaic_surv_nodropout|mosaic_surv_bs32|mosaic_surv_event_cox)
             if [ "$PRESET" = "mosaic_surv_kl" ]; then
                 MODEL="mosaic_surv_kl"
             elif [ "$PRESET" = "mosaic_surv_detached" ]; then
@@ -445,6 +445,11 @@ apply_preset() {
                 # 独立 modality 名：训练期关闭模态 dropout 的消融，勿覆盖主模型结果
                 MODEL="mosaic_surv_nodropout"
                 POE_MODALITY_DROPOUT=0
+            elif [ "$PRESET" = "mosaic_surv_bs32" ]; then
+                MODEL="$PRESET"
+                BATCH_SIZE=32
+            elif [ "$PRESET" = "mosaic_surv_event_cox" ]; then
+                MODEL="$PRESET"
             else
                 MODEL="mosaic_surv"
             fi

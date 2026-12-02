@@ -104,18 +104,18 @@ Test4 消融（或弃用）。Test4 中的全部消融 preset 都与 MosaicSurv 
 
 POE 家族降级的 A/B/C 系都在这里做消融。**9 个变体及主模型参照共 10 个 preset 都随 MosaicSurv
 公共超参变化**（它们与主模型的差异集中在消融维度，公共超参必须一致才能比较；
-No Enumeration 另有 μ/z 实现差异，见下）：
+No Enumeration 与完整模型均按统一的后验均值 μ 进入生存头，见下）：
 
 | 组 | preset | 差异维度 | 公共超参 |
 |---|---|---|---|
 | A1 读出头 | `mosaic_surv`（主模型）、`mosaic_surv_single_enum`、`mosaic_surv_multi` | 仅改变读出头 | 全套 10 键 |
-| A2 训练增强 | `mosaic_surv`（主模型）、`mosaic_surv_noenum`、`mosaic_surv_nodropout` | 分别移除子集枚举或模态 dropout；noenum 另有生存头 μ/z 实现差异 | 除 nodropout 的 dropout=0 外保持一致 |
+| A2 训练增强 | `mosaic_surv`（主模型）、`mosaic_surv_noenum`、`mosaic_surv_nodropout` | 分别移除子集枚举或模态 dropout；生存头统一使用 μ | 除 nodropout 的 dropout=0 外保持一致 |
 | B 训练范式 | `mosaic_surv_twostage`、`mosaic_surv_frozen` | 训练范式 | 全套 10 键 |
 | C 损失项 | `mosaic_surv_kl`、`mosaic_surv_nojeffreys`、`mosaic_surv_detached` | 损失项 | 全套 10 键 |
 
 普通 Single 同时移除 FiLM 和子集枚举，保留历史实现，但不再默认生成或汇总。A组共5个不同模型，完整模态全部10个模型。
 
-No Enumeration 的原实现关闭子集枚举后，生存头输入由后验均值 μ 变为训练前向的采样潜变量 z，因此原始结果不是严格单因素对照；当前实现已统一为 μ，本次重跑结果按修正版报告。
+No Enumeration 关闭子集枚举，但生存头仍使用后验均值 μ；采样 z 只用于 VAE 重建。
 
 **例外**：`mosaic_surv_nodropout` 的模态 dropout 由 preset 覆盖为0；`mosaic_surv_nojeffreys` 的 conf 中 `POE_BETA_TARGET=0`（由 `_common.bash` 的
 preset 覆盖逻辑写回 0，10 键中其余 9 键与主模型一致）；`mosaic_surv_detached`/`kl`/`noenum`
@@ -152,7 +152,7 @@ preset 覆盖逻辑写回 0，10 键中其余 9 键与主模型一致）；`mosa
 - `configs/z_exp_gen/gen_Table2_missing_modality_baselines.sh`、
   `configs/z_exp_gen/gen_Table3_missing_rate_test.sh`：C 系 preset 追加
   MosaicSurv 公共超参行（Table3 的 dropout 例外写 0）。
-- 文档同步：`Cfilm_Hparam_Eval/README.md`、`z_temp/Table4/ablation_checklist.md`。
+- 文档同步：`Cfilm_Hparam_Eval/README.md`、`z_temp/experiments/Table4/ablation_checklist.md`。
 
 ## 5. 已知影响 / 后续事项
 

@@ -2,7 +2,7 @@
 EVE1 直接迁移评估汇总表。
 
 用源 TCGA 队列（COAD/BRCA）训练好的 Table1 官方模型，零微调直接预测对应 CPTAC
-外部队列全部符合条件患者，报告 C-index（5 折 mean±std），与 Table1/Table1b 口径一致。
+外部队列全部符合条件患者，报告 C-index（5 折 mean±std；外部 SD 是同一外部队列上源折模型间波动）。
 
 输入（EVE_External_Forward.py / EVE_HGCN_Forward.py 产出）：
   - results/EVE1_Table1_Cindex_Main/{cptac_coad,cptac_brca}/{model}/test_result.csv
@@ -83,7 +83,7 @@ def read_cindex_cols(csv_path: Path) -> dict[str, float] | None:
     values = df["test_cindex"].dropna().astype(float)
     if values.empty:
         return None
-    return {"mean": float(values.mean()), "std": float(values.std(ddof=1)) if len(values) > 1 else 0.0}
+    return {"mean": float(values.mean()), "std": float(values.std(ddof=0)) if len(values) > 1 else 0.0}
 
 
 def main() -> None:
@@ -118,7 +118,7 @@ def main() -> None:
     df.to_csv(OUTPUT_ROOT / "EVE1_Cindex_Matrix.csv", index=False)
     print(df.to_string(index=False))
     print(f"\n[WRITE] {OUTPUT_ROOT / 'EVE1_Cindex_Matrix.csv'}")
-    print("口径：external = 源 TCGA 5 折模型零微调直接预测外部队列全部符合条件患者；")
+    print("口径：external = 源 TCGA 5 折模型零微调直接预测同一外部队列；SD 为源折模型间波动；")
     print("      internal = 同一模型目录的 Table1 L0Test 官方批次；可比对数/事件数为 5 折均值；")
     print("      hgcn 走独立 HGCN 前向（EVE_HGCN_Forward.py），未产出前记 '-'。")
 

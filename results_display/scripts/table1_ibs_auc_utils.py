@@ -47,10 +47,10 @@ __all__ = [
 
 
 def build_surv_object(times, censorships) -> Surv:
-    """Surv array with event = 1 - censorship, matching _calculate_metrics."""
+    """Surv array using the FloatTensor time precision of saved predictions."""
     return Surv.from_arrays(
         event=(1.0 - np.asarray(censorships, dtype=np.float64)) > 0.5,
-        time=np.asarray(times, dtype=np.float64),
+        time=np.asarray(times, dtype=np.float32).astype(np.float64),
     )
 
 
